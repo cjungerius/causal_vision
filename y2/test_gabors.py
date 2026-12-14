@@ -3,6 +3,8 @@ import json
 import numpy as np
 import torch
 from matplotlib import pyplot as plt
+from matplotlib.colors import ListedColormap
+from scipy.stats import spearmanr
 from models import get_feature_extractor, myConvRNN
 from torch.utils.data import DataLoader, TensorDataset
 from tqdm import tqdm
@@ -147,6 +149,9 @@ def main():
     io_errors = []
     model_c_errors = []
     io_c_errors = []
+    # Resultant vector lengths (posterior-uncertainty readout) per feature
+    model_R_c_all, model_R_o_all = [], []
+    io_R_c_all, io_R_o_all = [], []
     export_data = []
 
     # ---------------------------------------------------------
@@ -238,10 +243,20 @@ def main():
             model_c_err = angle_diff(model_color_angles, batch_tc)
             io_c_err = angle_diff(io_color_angles, batch_tc)
 
+            # -- Resultant vector lengths --
+            model_R_c = decisions[..., :2].norm(dim=-1).mean(dim=1)
+            model_R_o = decisions[..., 2:].norm(dim=-1).mean(dim=1)
+            io_R_c = io_outputs[:, :2].norm(dim=-1)
+            io_R_o = io_outputs[:, 2:].norm(dim=-1)
+
             model_errors.append(model_err.cpu())
             io_errors.append(io_err.cpu())
             model_c_errors.append(model_c_err.cpu())
             io_c_errors.append(io_c_err.cpu())
+            model_R_c_all.append(model_R_c.cpu())
+            model_R_o_all.append(model_R_o.cpu())
+            io_R_c_all.append(io_R_c.cpu())
+            io_R_o_all.append(io_R_o.cpu())
 
             # -- Collect Data for JSON Export --
             tc_list = batch_tc.cpu().tolist()
@@ -257,6 +272,10 @@ def main():
             io_c_resp_list = io_color_angles.cpu().tolist()
             m_c_err_list = model_c_err.cpu().tolist()
             io_c_err_list = io_c_err.cpu().tolist()
+            m_R_c_list = model_R_c.cpu().tolist()
+            m_R_o_list = model_R_o.cpu().tolist()
+            io_R_c_list = io_R_c.cpu().tolist()
+            io_R_o_list = io_R_o.cpu().tolist()
 
             for i in range(N_batch):
                 export_data.append(
@@ -273,6 +292,10 @@ def main():
                         "io_color_response_rad": io_c_resp_list[i],
                         "model_color_bias_rad": m_c_err_list[i],
                         "io_color_bias_rad": io_c_err_list[i],
+                        "model_color_R": m_R_c_list[i],
+                        "model_ori_R": m_R_o_list[i],
+                        "io_color_R": io_R_c_list[i],
+                        "io_ori_R": io_R_o_list[i],
                     }
                 )
 
@@ -367,27 +390,45 @@ def main():
     # Extent mapping [X_min, X_max, Y_min, Y_max] = [Color, Orientation]
     extent = [-180, 180, -90, 90]
 
-    def plot_heatmap_pair(ax_model, ax_io, model_bias, io_bias, dim_name, unit):
-        # Shared, symmetric color scale within each model/IO pair
-        abs_max = max(model_bias.abs().max().item(), io_bias.abs().max().item())
-        for ax, bias, who in [
-            (ax_model, model_bias, "Model"),
-            (ax_io, io_bias, "Ideal Observer"),
+    def plot_heatmap_pair(
+        ax_model,
+        ax_io,
+        model_vals,
+        io_vals,
+        dim_name,
+        unit,
+        quantity="Bias",
+        cmap="coolwarm",
+        diverging=True,
+    ):
+        if diverging:
+            abs_max = max(model_vals.abs().max().item(), io_vals.abs().max().item())
+        for ax, vals, who in [
+            (ax_model, model_vals, "Model"),
+            (ax_io, io_vals, "Ideal Observer"),
         ]:
+            if diverging:
+                vmin, vmax = -abs_max, abs_max
+            else:
+                vmin, vmax = vals.min().item(), vals.max().item()
             im = ax.imshow(
-                bias.T,
+                vals.T,
                 origin="lower",
                 extent=extent,
-                cmap="coolwarm",
+                cmap=cmap,
                 aspect="auto",
-                vmin=-abs_max,
-                vmax=abs_max,
+                vmin=vmin,
+                vmax=vmax,
             )
-            ax.set_title(f"{who} 2D {dim_name} Bias")
+            ax.set_title(f"{who} 2D {dim_name} {quantity}")
             ax.set_xlabel(r"$\Delta$ Color (Distractor - Target) [deg]")
             ax.set_ylabel(r"$\Delta$ Orientation (Distractor - Target) [visual deg]")
-            fig.colorbar(
-                im, ax=ax, fraction=0.046, pad=0.04, label=f"{dim_name} Bias ({unit})"
+            ax.figure.colorbar(
+                im,
+                ax=ax,
+                fraction=0.046,
+                pad=0.04,
+                label=f"{dim_name} {quantity}" + (f" ({unit})" if unit else ""),
             )
 
     # 2. Orientation bias heatmaps (Model, Ideal Observer)
@@ -400,10 +441,116 @@ def main():
         ax_model2d_c, ax_io2d_c, model_c_bias_deg, io_c_bias_deg, "Color", "deg"
     )
 
-    plt.tight_layout()
+    fig.tight_layout()
     plot_path = "evaluation_plots_gabors_ori_q5_target2.png"
-    plt.savefig(plot_path, dpi=300)
+    fig.savefig(plot_path, dpi=300)
     print(f"Plots saved as '{plot_path}'.")
+
+    # ---------------------------------------------------------
+    # UNCERTAINTY FIGURE: RESULTANT VECTOR LENGTH (R)
+    # ---------------------------------------------------------
+    def grid_mean(chunks):
+        return torch.cat(chunks).view(n_c, n_o, n_targets).mean(dim=2)
+
+    model_R_c = grid_mean(model_R_c_all)
+    model_R_o = grid_mean(model_R_o_all)
+    io_R_c = grid_mean(io_R_c_all)
+    io_R_o = grid_mean(io_R_o_all)
+
+    fig_R, axes_R = plt.subplots(4, 2, figsize=(14, 20))
+    ax_R_ori, ax_R_color = axes_R[0]
+
+    # Row 1: 1D R curves (orientation averaged over delta color, and vice versa)
+    for ax, x, m, i, xlabel, title, xlim in [
+        (
+            ax_R_ori,
+            delta_o_deg,
+            model_R_o.mean(dim=0),
+            io_R_o.mean(dim=0),
+            r"$\Delta$ Orientation (Distractor - Target) [visual deg]",
+            r"1D Orientation R (Averaged over all $\Delta$ colors)",
+            [-90, 90],
+        ),
+        (
+            ax_R_color,
+            delta_c_deg,
+            model_R_c.mean(dim=1),
+            io_R_c.mean(dim=1),
+            r"$\Delta$ Color (Distractor - Target) [deg]",
+            r"1D Color R (Averaged over all $\Delta$ orientations)",
+            [-180, 180],
+        ),
+    ]:
+        ax.plot(x, m.numpy(), label="Model", color="blue", linewidth=2)
+        ax.plot(
+            x,
+            i.numpy(),
+            label="Ideal Observer",
+            color="red",
+            linestyle="--",
+            linewidth=2,
+        )
+        ax.set_xlabel(xlabel)
+        ax.set_ylabel("Resultant length R")
+        ax.set_title(title)
+        ax.legend()
+        ax.grid(True, alpha=0.3)
+        ax.set_xlim(xlim)
+
+    # Rows 2-3: R heatmaps, sequential colormap, per-panel scale
+    plot_heatmap_pair(
+        axes_R[1, 0],
+        axes_R[1, 1],
+        model_R_o,
+        io_R_o,
+        "Orientation",
+        None,
+        quantity="R",
+        cmap="Blues",
+        diverging=False,
+    )
+    plot_heatmap_pair(
+        axes_R[2, 0],
+        axes_R[2, 1],
+        model_R_c,
+        io_R_c,
+        "Color",
+        None,
+        quantity="R",
+        cmap="Blues",
+        diverging=False,
+    )
+
+    # Row 4: model R vs IO R per grid cell, colored by |delta| of that feature.
+    scatter_cmap = ListedColormap(plt.cm.Blues(np.linspace(0.3, 1.0, 256)))
+    abs_dc = np.abs(delta_c_deg)[:, None].repeat(n_o, axis=1)
+    abs_do = np.abs(delta_o_deg)[None, :].repeat(n_c, axis=0)
+    for ax, m, i, abs_delta, dim_name, unit in [
+        (axes_R[3, 0], model_R_o, io_R_o, abs_do, "Orientation", "visual deg"),
+        (axes_R[3, 1], model_R_c, io_R_c, abs_dc, "Color", "deg"),
+    ]:
+        x, y = i.flatten().numpy(), m.flatten().numpy()
+        rho = spearmanr(x, y).statistic
+        sc = ax.scatter(
+            x, y, c=abs_delta.flatten(), cmap=scatter_cmap, s=12, edgecolors="none"
+        )
+        lo = min(x.min(), y.min())
+        hi = max(x.max(), y.max())
+        ax.plot([lo, hi], [lo, hi], color="black", linestyle=":", alpha=0.5)
+        ax.set_xlabel(f"Ideal Observer {dim_name} R")
+        ax.set_ylabel(f"Model {dim_name} R")
+        ax.set_title(
+            f"{dim_name} R per grid cell (Spearman $\\rho$ = {rho:.2f}; dotted = identity)"
+        )
+        ax.grid(True, alpha=0.3)
+        fig_R.colorbar(
+            sc, ax=ax, fraction=0.046, pad=0.04, label=rf"|$\Delta$ {dim_name}| ({unit})"
+        )
+
+    fig_R.tight_layout()
+    plot_path_R = "evaluation_plots_gabors_R_q5_target2.png"
+    fig_R.savefig(plot_path_R, dpi=300)
+    print(f"Uncertainty plots saved as '{plot_path_R}'.")
     plt.show()
 
 
