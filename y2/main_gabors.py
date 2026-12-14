@@ -1,20 +1,22 @@
-import torch
-from torch import nn
-from matplotlib import pyplot as plt
-from tqdm import tqdm
-from torch.distributions import VonMises
-import numpy as np
-from torchvision.transforms import functional as tF
 import datetime
 
+import numpy as np
+import torch
+from matplotlib import pyplot as plt
+from models import FeatureToImageDecoder, get_feature_extractor, myConvRNN
+from torch import nn
+from torch.distributions import VonMises
+from torchvision.transforms import functional as tF
+from tqdm import tqdm
+
 from lib import (
-    preprocess,
+    get_batch_rgb,
     ideal_observer_2d,
     my_loss_2d,
     my_loss_rnn_2d,
-    get_batch_rgb,
+    preprocess,
 )
-from models import myConvRNN, get_feature_extractor, FeatureToImageDecoder
+
 
 def make_gabors(
     size: int,
@@ -46,6 +48,7 @@ def make_gabors(
     ) * torch.cos(2 * torch.pi / Lambda * x_theta + psi)
     return gb
 
+
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 current_time = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
 
@@ -71,8 +74,8 @@ T_delay = 0.1
 T_resp = 0.1
 dt = 0.01
 
-k_1 = 3
-k_2 = 8
+k_1 = 5
+k_2 = 5
 p_1 = 0.5
 p_2 = 0.5
 q = 0.5
@@ -112,16 +115,20 @@ prob_no_q = torch.tensor(
 color_noise = VonMises(
     torch.tensor(0.0, device=device), torch.tensor(k_1, device=device)
 )
-ori_noise = VonMises(
-    torch.tensor(0.0, device=device), torch.tensor(k_2, device=device)
-)
+ori_noise = VonMises(torch.tensor(0.0, device=device), torch.tensor(k_2, device=device))
 
 prestim_timesteps = int(T_prestim / dt)
 stim_timesteps_1 = int(T_stim_1 / dt)
 stim_timesteps_2 = int(T_stim_2 / dt)
 delay_timesteps = int(T_delay / dt)
 resp_timesteps = int(T_resp / dt)
-total_timesteps = prestim_timesteps + stim_timesteps_1 + stim_timesteps_2 + delay_timesteps + resp_timesteps
+total_timesteps = (
+    prestim_timesteps
+    + stim_timesteps_1
+    + stim_timesteps_2
+    + delay_timesteps
+    + resp_timesteps
+)
 
 criterion = nn.MSELoss()
 
@@ -154,16 +161,24 @@ for b in (tbar := tqdm(range(epochs))):
 
     # Add Observation noise directly in continuous space and wrap
     target_colors_obs = (target_colors + color_noise.sample((N,))) % (2 * torch.pi)
-    distractor_colors_obs = (distractor_colors + color_noise.sample((N,))) % (2 * torch.pi)
+    distractor_colors_obs = (distractor_colors + color_noise.sample((N,))) % (
+        2 * torch.pi
+    )
 
     # Orientations wrap at 2*pi in doubled-angle space (= 180 visual degrees)
     target_oris_obs = (target_oris + ori_noise.sample((N,))) % (2 * torch.pi)
     distractor_oris_obs = (distractor_oris + ori_noise.sample((N,))) % (2 * torch.pi)
 
     # Generate raw Gabors [-1, 1]
-    raw_images_1 = make_gabors(gabor_size, gabor_sigma, target_oris_obs/2, gabor_lambda, 0.0, 1.0, device)
-    raw_images_2 = make_gabors(gabor_size, gabor_sigma, distractor_oris_obs/2, gabor_lambda, 0.0, 1.0, device)
-    raw_target_images = make_gabors(gabor_size, gabor_sigma, target_oris/2, gabor_lambda, 0.0, 1.0, device)
+    raw_images_1 = make_gabors(
+        gabor_size, gabor_sigma, target_oris_obs / 2, gabor_lambda, 0.0, 1.0, device
+    )
+    raw_images_2 = make_gabors(
+        gabor_size, gabor_sigma, distractor_oris_obs / 2, gabor_lambda, 0.0, 1.0, device
+    )
+    raw_target_images = make_gabors(
+        gabor_size, gabor_sigma, target_oris / 2, gabor_lambda, 0.0, 1.0, device
+    )
 
     # Map to [0, 1] for masking colors properly
     batch_images_1 = (raw_images_1 + 1.0) / 2.0
@@ -171,7 +186,9 @@ for b in (tbar := tqdm(range(epochs))):
     batch_target_images = (raw_target_images + 1.0) / 2.0
 
     batch_inputs_preprocessed_1 = preprocess(batch_images_1, target_colors_obs, device)
-    batch_inputs_preprocessed_2 = preprocess(batch_images_2, distractor_colors_obs, device)
+    batch_inputs_preprocessed_2 = preprocess(
+        batch_images_2, distractor_colors_obs, device
+    )
 
     with torch.no_grad():
         batch_features_1 = feature_extractor(batch_inputs_preprocessed_1)
@@ -180,10 +197,14 @@ for b in (tbar := tqdm(range(epochs))):
         target_colors_rgb = get_batch_rgb(target_colors, device)
 
         # Apply target color RGB to the 2D Gabor target
-        batch_target_images_rgb = batch_target_images.unsqueeze(1) * target_colors_rgb.view(N, 3, 1, 1)
+        batch_target_images_rgb = batch_target_images.unsqueeze(
+            1
+        ) * target_colors_rgb.view(N, 3, 1, 1)
 
         # Normalize
-        batch_targets_preprocessed = tF.normalize(batch_target_images_rgb, mean=mean, std=std)
+        batch_targets_preprocessed = tF.normalize(
+            batch_target_images_rgb, mean=mean, std=std
+        )
         batch_targets = feature_extractor(batch_targets_preprocessed)
 
     # Encode sequence — distractor is presented FIRST, target SECOND
@@ -270,7 +291,10 @@ for b in (tbar := tqdm(range(epochs))):
             target_oris_obs,
             distractor_colors_obs,
             distractor_oris_obs,
-            k_1, k_2, prob, device
+            k_1,
+            k_2,
+            prob,
+            device,
         )
 
         no_int_outputs = ideal_observer_2d(
@@ -278,7 +302,10 @@ for b in (tbar := tqdm(range(epochs))):
             target_oris_obs,
             distractor_colors_obs,
             distractor_oris_obs,
-            k_1, k_2, prob_no_q, device
+            k_1,
+            k_2,
+            prob_no_q,
+            device,
         )
 
         io_ori_angles = torch.atan2(io_outputs[:, 3], io_outputs[:, 2])
@@ -288,7 +315,9 @@ for b in (tbar := tqdm(range(epochs))):
         io_ori_rad = (io_ori_angles / 2.0) % torch.pi
 
         # 2. Reconstruct the image the IO "sees"
-        io_raw_images = make_gabors(gabor_size, gabor_sigma, io_ori_rad, gabor_lambda, 0.0, 1.0, device)
+        io_raw_images = make_gabors(
+            gabor_size, gabor_sigma, io_ori_rad, gabor_lambda, 0.0, 1.0, device
+        )
         io_batch_images = (io_raw_images + 1.0) / 2.0
 
         # Colorize using the IO's color estimate

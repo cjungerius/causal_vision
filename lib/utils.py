@@ -12,9 +12,7 @@ from matplotlib.colors import TwoSlopeNorm
 
 def circular_distance(angle1, angle2):
     """Compute the minimum distance between two angles in radians."""
-    delta = (angle1 - angle2) % (2 * torch.pi)
-    delta = torch.where(delta >= torch.pi, delta - 2 * torch.pi, delta)
-    return delta
+    return ((angle1 - angle2 + torch.pi) % (2 * torch.pi)) - torch.pi
 
 
 def my_loss_feature(target, outputs):

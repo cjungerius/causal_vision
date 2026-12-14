@@ -1,16 +1,17 @@
-import torch
-from torch.utils.data import TensorDataset, DataLoader
-from matplotlib import pyplot as plt
-import numpy as np
-from tqdm import tqdm
 import json
 
+import numpy as np
+import torch
+from matplotlib import pyplot as plt
+from models import get_feature_extractor, myConvRNN
+from torch.utils.data import DataLoader, TensorDataset
+from tqdm import tqdm
+
 from lib import (
-    preprocess,
     ideal_observer_2d,
-    get_batch_rgb,
+    preprocess,
 )
-from models import myConvRNN, get_feature_extractor
+
 
 def make_gabors(
     size: int,
@@ -37,9 +38,11 @@ def make_gabors(
     ) * torch.cos(2 * torch.pi / Lambda * x_theta + psi)
     return gb
 
+
 def angle_diff(a, b):
     """Computes the shortest angular difference (a - b) wrapped to [-pi, pi]."""
     return (a - b + torch.pi) % (2 * torch.pi) - torch.pi
+
 
 def main():
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -82,7 +85,7 @@ def main():
     k_2 = 8
     p_1 = 0.5
     p_2 = 0.5
-    q = 0.9
+    q = 0.5
 
     r = (p_1 * (1.0 - p_1) * p_2 * (1.0 - p_2)) ** 0.5
     prob = torch.tensor(
@@ -118,8 +121,8 @@ def main():
 
     # 36 anchors to ensure the CNN grid aliasing is washed out
     n_targets = 36
-    abs_targets_c = torch.linspace(0, 2*np.pi, n_targets+1)[:-1]
-    abs_targets_o = torch.linspace(0, 2*np.pi, n_targets+1)[:-1]
+    abs_targets_c = torch.linspace(0, 2 * np.pi, n_targets + 1)[:-1]
+    abs_targets_o = torch.linspace(0, 2 * np.pi, n_targets + 1)[:-1]
 
     all_target_c, all_dist_c = [], []
     all_target_o, all_dist_o = [], []
@@ -128,15 +131,15 @@ def main():
         for d_o in delta_o_vals:
             for tc, t_o in zip(abs_targets_c, abs_targets_o):
                 all_target_c.append(tc.item())
-                all_dist_c.append((tc.item() + dc.item()) % (2*np.pi))
+                all_dist_c.append((tc.item() + dc.item()) % (2 * np.pi))
                 all_target_o.append(t_o.item())
-                all_dist_o.append((t_o.item() + d_o.item()) % (2*np.pi))
+                all_dist_o.append((t_o.item() + d_o.item()) % (2 * np.pi))
 
     dataset = TensorDataset(
         torch.tensor(all_target_c, dtype=torch.float32),
         torch.tensor(all_dist_c, dtype=torch.float32),
         torch.tensor(all_target_o, dtype=torch.float32),
-        torch.tensor(all_dist_o, dtype=torch.float32)
+        torch.tensor(all_dist_o, dtype=torch.float32),
     )
     dataloader = DataLoader(dataset, batch_size=batch_size, shuffle=False)
 
@@ -160,8 +163,12 @@ def main():
             N_batch = batch_tc.size(0)
 
             # Generate Gabors and divide the latent angle by 2 to map to visual orientation
-            raw_images_1 = make_gabors(gabor_size, gabor_sigma, batch_to / 2.0, gabor_lambda, 0.0, 1.0, device)
-            raw_images_2 = make_gabors(gabor_size, gabor_sigma, batch_do / 2.0, gabor_lambda, 0.0, 1.0, device)
+            raw_images_1 = make_gabors(
+                gabor_size, gabor_sigma, batch_to / 2.0, gabor_lambda, 0.0, 1.0, device
+            )
+            raw_images_2 = make_gabors(
+                gabor_size, gabor_sigma, batch_do / 2.0, gabor_lambda, 0.0, 1.0, device
+            )
 
             batch_images_1 = (raw_images_1 + 1.0) / 2.0
             batch_images_2 = (raw_images_2 + 1.0) / 2.0
@@ -186,15 +193,25 @@ def main():
             outputs = []
 
             for t in range(prestim_timesteps):
-                hidden = mymodel.step(hidden, proj_blank, eta_tilde * C, return_output=False)
+                hidden = mymodel.step(
+                    hidden, proj_blank, eta_tilde * C, return_output=False
+                )
             for t in range(stim_timesteps_1):
-                hidden = mymodel.step(hidden, proj_stim_1, eta_tilde * C, return_output=False)
+                hidden = mymodel.step(
+                    hidden, proj_stim_1, eta_tilde * C, return_output=False
+                )
             for t in range(stim_timesteps_2):
-                hidden = mymodel.step(hidden, proj_stim_2, eta_tilde * C, return_output=False)
+                hidden = mymodel.step(
+                    hidden, proj_stim_2, eta_tilde * C, return_output=False
+                )
             for t in range(delay_timesteps):
-                hidden = mymodel.step(hidden, proj_blank, eta_tilde * C, return_output=False)
+                hidden = mymodel.step(
+                    hidden, proj_blank, eta_tilde * C, return_output=False
+                )
             for t in range(resp_timesteps):
-                hidden, out = mymodel.step(hidden, proj_blank, eta_tilde * C, return_output=True)
+                hidden, out = mymodel.step(
+                    hidden, proj_blank, eta_tilde * C, return_output=True
+                )
                 outputs.append(out)
 
             # -- Extact Model ORIENTATION --
@@ -206,7 +223,9 @@ def main():
             model_color_angles = torch.atan2(mean_decisions[:, 1], mean_decisions[:, 0])
 
             # -- Extract IO ORIENTATION and COLOR --
-            io_outputs = ideal_observer_2d(batch_tc, batch_to, batch_dc, batch_do, k_1, k_2, prob, device)
+            io_outputs = ideal_observer_2d(
+                batch_tc, batch_to, batch_dc, batch_do, k_1, k_2, prob, device
+            )
             io_ori_angles = torch.atan2(io_outputs[:, 3], io_outputs[:, 2])
             io_color_angles = torch.atan2(io_outputs[:, 1], io_outputs[:, 0])
 
@@ -240,20 +259,22 @@ def main():
             io_c_err_list = io_c_err.cpu().tolist()
 
             for i in range(N_batch):
-                export_data.append({
-                    "target_color_rad": tc_list[i],
-                    "distractor_color_rad": dc_list[i],
-                    "target_ori_rad": t_ori_list[i],
-                    "distractor_ori_rad": d_ori_list[i],
-                    "model_ori_response_rad": m_o_resp_list[i],
-                    "io_ori_response_rad": io_o_resp_list[i],
-                    "model_ori_bias_rad": m_o_err_list[i],
-                    "io_ori_bias_rad": io_o_err_list[i],
-                    "model_color_response_rad": m_c_resp_list[i],
-                    "io_color_response_rad": io_c_resp_list[i],
-                    "model_color_bias_rad": m_c_err_list[i],
-                    "io_color_bias_rad": io_c_err_list[i],
-                })
+                export_data.append(
+                    {
+                        "target_color_rad": tc_list[i],
+                        "distractor_color_rad": dc_list[i],
+                        "target_ori_rad": t_ori_list[i],
+                        "distractor_ori_rad": d_ori_list[i],
+                        "model_ori_response_rad": m_o_resp_list[i],
+                        "io_ori_response_rad": io_o_resp_list[i],
+                        "model_ori_bias_rad": m_o_err_list[i],
+                        "io_ori_bias_rad": io_o_err_list[i],
+                        "model_color_response_rad": m_c_resp_list[i],
+                        "io_color_response_rad": io_c_resp_list[i],
+                        "model_color_bias_rad": m_c_err_list[i],
+                        "io_color_bias_rad": io_c_err_list[i],
+                    }
+                )
 
     # ---------------------------------------------------------
     # EXPORT RESULTS
@@ -300,12 +321,21 @@ def main():
     model_bias_1d = model_bias_deg.mean(dim=0).numpy()
     io_bias_1d = io_bias_deg.mean(dim=0).numpy()
 
-    ax_ori.plot(delta_o_deg, model_bias_1d, label='Model Bias', color='blue', linewidth=2)
-    ax_ori.plot(delta_o_deg, io_bias_1d, label='Ideal Observer', color='red', linestyle='--', linewidth=2)
-    ax_ori.axhline(0, color='black', linestyle=':', alpha=0.5)
-    ax_ori.set_xlabel(r'$\Delta$ Orientation (Distractor - Target) [visual deg]')
-    ax_ori.set_ylabel('Mean Orientation Bias (Response - Target) [visual deg]')
-    ax_ori.set_title(r'1D Orientation Bias (Averaged over all $\Delta$ colors)')
+    ax_ori.plot(
+        delta_o_deg, model_bias_1d, label="Model Bias", color="blue", linewidth=2
+    )
+    ax_ori.plot(
+        delta_o_deg,
+        io_bias_1d,
+        label="Ideal Observer",
+        color="red",
+        linestyle="--",
+        linewidth=2,
+    )
+    ax_ori.axhline(0, color="black", linestyle=":", alpha=0.5)
+    ax_ori.set_xlabel(r"$\Delta$ Orientation (Distractor - Target) [visual deg]")
+    ax_ori.set_ylabel("Mean Orientation Bias (Response - Target) [visual deg]")
+    ax_ori.set_title(r"1D Orientation Bias (Averaged over all $\Delta$ colors)")
     ax_ori.legend()
     ax_ori.grid(True, alpha=0.3)
     ax_ori.set_xlim([-90, 90])
@@ -314,12 +344,21 @@ def main():
     model_c_bias_1d = model_c_bias_deg.mean(dim=1).numpy()
     io_c_bias_1d = io_c_bias_deg.mean(dim=1).numpy()
 
-    ax_color.plot(delta_c_deg, model_c_bias_1d, label='Model Bias', color='blue', linewidth=2)
-    ax_color.plot(delta_c_deg, io_c_bias_1d, label='Ideal Observer', color='red', linestyle='--', linewidth=2)
-    ax_color.axhline(0, color='black', linestyle=':', alpha=0.5)
-    ax_color.set_xlabel(r'$\Delta$ Color (Distractor - Target) [deg]')
-    ax_color.set_ylabel('Mean Color Bias (Response - Target) [deg]')
-    ax_color.set_title(r'1D Color Bias (Averaged over all $\Delta$ orientations)')
+    ax_color.plot(
+        delta_c_deg, model_c_bias_1d, label="Model Bias", color="blue", linewidth=2
+    )
+    ax_color.plot(
+        delta_c_deg,
+        io_c_bias_1d,
+        label="Ideal Observer",
+        color="red",
+        linestyle="--",
+        linewidth=2,
+    )
+    ax_color.axhline(0, color="black", linestyle=":", alpha=0.5)
+    ax_color.set_xlabel(r"$\Delta$ Color (Distractor - Target) [deg]")
+    ax_color.set_ylabel("Mean Color Bias (Response - Target) [deg]")
+    ax_color.set_title(r"1D Color Bias (Averaged over all $\Delta$ orientations)")
     ax_color.legend()
     ax_color.grid(True, alpha=0.3)
     ax_color.set_xlim([-180, 180])
@@ -331,27 +370,42 @@ def main():
     def plot_heatmap_pair(ax_model, ax_io, model_bias, io_bias, dim_name, unit):
         # Shared, symmetric color scale within each model/IO pair
         abs_max = max(model_bias.abs().max().item(), io_bias.abs().max().item())
-        for ax, bias, who in [(ax_model, model_bias, 'Model'), (ax_io, io_bias, 'Ideal Observer')]:
+        for ax, bias, who in [
+            (ax_model, model_bias, "Model"),
+            (ax_io, io_bias, "Ideal Observer"),
+        ]:
             im = ax.imshow(
-                bias.T, origin='lower', extent=extent,
-                cmap='coolwarm', aspect='auto', vmin=-abs_max, vmax=abs_max
+                bias.T,
+                origin="lower",
+                extent=extent,
+                cmap="coolwarm",
+                aspect="auto",
+                vmin=-abs_max,
+                vmax=abs_max,
             )
-            ax.set_title(f'{who} 2D {dim_name} Bias')
-            ax.set_xlabel(r'$\Delta$ Color (Distractor - Target) [deg]')
-            ax.set_ylabel(r'$\Delta$ Orientation (Distractor - Target) [visual deg]')
-            fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04, label=f"{dim_name} Bias ({unit})")
+            ax.set_title(f"{who} 2D {dim_name} Bias")
+            ax.set_xlabel(r"$\Delta$ Color (Distractor - Target) [deg]")
+            ax.set_ylabel(r"$\Delta$ Orientation (Distractor - Target) [visual deg]")
+            fig.colorbar(
+                im, ax=ax, fraction=0.046, pad=0.04, label=f"{dim_name} Bias ({unit})"
+            )
 
     # 2. Orientation bias heatmaps (Model, Ideal Observer)
-    plot_heatmap_pair(ax_model2d, ax_io2d, model_bias_deg, io_bias_deg, 'Orientation', 'visual deg')
+    plot_heatmap_pair(
+        ax_model2d, ax_io2d, model_bias_deg, io_bias_deg, "Orientation", "visual deg"
+    )
 
     # 3. Color bias heatmaps (Model, Ideal Observer)
-    plot_heatmap_pair(ax_model2d_c, ax_io2d_c, model_c_bias_deg, io_c_bias_deg, 'Color', 'deg')
+    plot_heatmap_pair(
+        ax_model2d_c, ax_io2d_c, model_c_bias_deg, io_c_bias_deg, "Color", "deg"
+    )
 
     plt.tight_layout()
     plot_path = "evaluation_plots_gabors_ori_q5_target2.png"
     plt.savefig(plot_path, dpi=300)
     print(f"Plots saved as '{plot_path}'.")
     plt.show()
+
 
 if __name__ == "__main__":
     main()
