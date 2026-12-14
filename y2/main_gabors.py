@@ -57,8 +57,8 @@ mymodel.to(device)
 
 # Training parameters
 optimizer = torch.optim.Adam(mymodel.parameters(), lr=0.001)
-epochs = 3000
-N = 50  # batch size
+N = 32  # batch size (N=50 exceeds 8 GB VRAM on the RTX A1000)
+epochs = 4688  # keeps total trials ≈ 3000 * 50 = 150k
 
 eps1 = 0.8
 eps2 = (1.0 - eps1**2) ** 0.5
@@ -185,9 +185,10 @@ for b in (tbar := tqdm(range(epochs))):
         batch_targets_preprocessed = tF.normalize(batch_target_images_rgb, mean=mean, std=std)
         batch_targets = feature_extractor(batch_targets_preprocessed)
 
-    # Encode sequence
-    encoded_stim_1 = mymodel.encode_stimulus(batch_features_1)
-    encoded_stim_2 = mymodel.encode_stimulus(batch_features_2)
+    # Encode sequence — distractor is presented FIRST, target SECOND
+    # (batch_features_1 = target, batch_features_2 = distractor)
+    encoded_stim_1 = mymodel.encode_stimulus(batch_features_2)
+    encoded_stim_2 = mymodel.encode_stimulus(batch_features_1)
     blank = torch.zeros_like(encoded_stim_1)
 
     hidden = mymodel.init_hidden(N, device)
@@ -290,4 +291,4 @@ for b in (tbar := tqdm(range(epochs))):
 
 
 # save model
-torch.save(mymodel.state_dict(), "2d_conv_rnn_both_gabors_q9.pth")
+torch.save(mymodel.state_dict(), "2d_conv_rnn_both_gabors_q9_target2.pth")

@@ -49,11 +49,12 @@ def main():
 
     mymodel = myConvRNN(task="both", rnn_hidden_size=512, output_size=4)
     
+    checkpoint = "2d_conv_rnn_both_gabors_q9_target2.pth"
     try:
-        mymodel.load_state_dict(torch.load("2d_conv_rnn_both_gabors_q9.pth", map_location=device))
-        print("Successfully loaded '2d_conv_rnn_both_gabors.pth'.")
+        mymodel.load_state_dict(torch.load(checkpoint, map_location=device))
+        print(f"Successfully loaded '{checkpoint}'.")
     except FileNotFoundError:
-        print("Warning: '2d_conv_rnn_both_gabors.pth' not found, running with untrained weights.")
+        print(f"Warning: '{checkpoint}' not found, running with untrained weights.")
     
     mymodel.to(device)
     mymodel.eval()
@@ -167,8 +168,10 @@ def main():
             batch_features_1 = feature_extractor(batch_inputs_preprocessed_1)
             batch_features_2 = feature_extractor(batch_inputs_preprocessed_2)
 
-            encoded_stim_1 = mymodel.encode_stimulus(batch_features_1)
-            encoded_stim_2 = mymodel.encode_stimulus(batch_features_2)
+            # Distractor is presented FIRST, target SECOND (matches main_gabors.py)
+            # (batch_features_1 = target, batch_features_2 = distractor)
+            encoded_stim_1 = mymodel.encode_stimulus(batch_features_2)
+            encoded_stim_2 = mymodel.encode_stimulus(batch_features_1)
             blank = torch.zeros_like(encoded_stim_1)
 
             hidden = mymodel.init_hidden(N_batch, device)
@@ -232,7 +235,7 @@ def main():
     # ---------------------------------------------------------
     # EXPORT RESULTS
     # ---------------------------------------------------------
-    json_path = "evaluation_results_gabors_shape_q9.json"
+    json_path = "evaluation_results_gabors_shape_q9_target2.json"
     print(f"Exporting raw results to '{json_path}'...")
     with open(json_path, "w") as f:
         json.dump(export_data, f)
@@ -266,7 +269,7 @@ def main():
     axes[0].axhline(0, color='black', linestyle=':', alpha=0.5)
     axes[0].set_xlabel(r'$\Delta$ Shape (Distractor - Target) [visual deg]')
     axes[0].set_ylabel('Mean Shape Bias (Response - Target) [visual deg]')
-    axes[0].set_title('1D Shape Bias (Averaged over all $\Delta$ colors)')
+    axes[0].set_title(r'1D Shape Bias (Averaged over all $\Delta$ colors)')
     axes[0].legend()
     axes[0].grid(True, alpha=0.3)
     axes[0].set_xlim([-90, 90])
@@ -300,8 +303,9 @@ def main():
     fig.colorbar(im2, ax=axes[2], fraction=0.046, pad=0.04, label="Shape Bias (visual deg)")
 
     plt.tight_layout()
-    plt.savefig("evaluation_plots_gabors_shape.png", dpi=300)
-    print("Plots saved as 'evaluation_plots_gabors_shape_q9.png'.")
+    plot_path = "evaluation_plots_gabors_shape_q9_target2.png"
+    plt.savefig(plot_path, dpi=300)
+    print(f"Plots saved as '{plot_path}'.")
     plt.show()
 
 if __name__ == "__main__":
