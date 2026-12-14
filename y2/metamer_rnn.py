@@ -153,7 +153,7 @@ for b in (tbar := tqdm(range(epochs))):
     )
 
     ground_truth = make_stimuli(angles / 2, colors)
-    distractors = make_stimuli(distractor_angles / 2, colors)
+    distractors = make_stimuli(distractor_angles / 2, distractor_colors)
 
     pre_saccadic = metamer_generator.gen_metamer(distractors, [0.25, 0.75])
     post_saccadic = metamer_generator.gen_metamer(ground_truth, [0.75, 0.75])
