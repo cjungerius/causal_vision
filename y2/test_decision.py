@@ -146,6 +146,9 @@ def main():
             encoded_stim_1 = mymodel.encode_stimulus(batch_features_1)
             encoded_stim_2 = mymodel.encode_stimulus(batch_features_2)
             blank = torch.zeros_like(encoded_stim_1)
+            proj_stim_1 = mymodel.project_input(encoded_stim_1)
+            proj_stim_2 = mymodel.project_input(encoded_stim_2)
+            proj_blank = mymodel.project_input(blank)
 
             hidden = mymodel.init_hidden(N_batch, device)
             eta_tilde = torch.randn_like(hidden)
@@ -154,27 +157,27 @@ def main():
             # 1. Prestimulus
             for t in range(prestim_timesteps):
                 eta_tilde = eps1 * eta_tilde + eps2 * torch.randn_like(hidden)
-                hidden = mymodel.step(hidden, blank, eta_tilde * C, return_output=False)
+                hidden = mymodel.step(hidden, proj_blank, eta_tilde * C, return_output=False)
 
             # 2. Stimulus 1
             for t in range(stim_timesteps_1):
                 eta_tilde = eps1 * eta_tilde + eps2 * torch.randn_like(hidden)
-                hidden = mymodel.step(hidden, encoded_stim_1, eta_tilde * C, return_output=False)
+                hidden = mymodel.step(hidden, proj_stim_1, eta_tilde * C, return_output=False)
 
             # 3. Stimulus 2
             for t in range(stim_timesteps_2):
                 eta_tilde = eps1 * eta_tilde + eps2 * torch.randn_like(hidden)
-                hidden = mymodel.step(hidden, encoded_stim_2, eta_tilde * C, return_output=False)
+                hidden = mymodel.step(hidden, proj_stim_2, eta_tilde * C, return_output=False)
 
             # 4. Delay
             for t in range(delay_timesteps):
                 eta_tilde = eps1 * eta_tilde + eps2 * torch.randn_like(hidden)
-                hidden = mymodel.step(hidden, blank, eta_tilde * C, return_output=False)
+                hidden = mymodel.step(hidden, proj_blank, eta_tilde * C, return_output=False)
 
             # 5. Response Phase
             for t in range(resp_timesteps):
                 eta_tilde = eps1 * eta_tilde + eps2 * torch.randn_like(hidden)
-                hidden, out = mymodel.step(hidden, blank, eta_tilde * C, return_output=True)
+                hidden, out = mymodel.step(hidden, proj_blank, eta_tilde * C, return_output=True)
                 outputs.append(out)
 
             # -- Extact Model Color -- 
@@ -266,7 +269,7 @@ def main():
     axes[0].axhline(0, color='black', linestyle=':', alpha=0.5)
     axes[0].set_xlabel(r'$\Delta$ Color (Distractor - Target) [deg]')
     axes[0].set_ylabel('Mean Color Bias (Response - Target) [deg]')
-    axes[0].set_title('1D Color Bias (Averaged over all $\Delta$ shapes)')
+    axes[0].set_title(r'1D Color Bias (Averaged over all $\Delta$ shapes)')
     axes[0].legend()
     axes[0].grid(True, alpha=0.3)
     axes[0].set_xlim([-180, 180])

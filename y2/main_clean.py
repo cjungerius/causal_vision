@@ -172,6 +172,9 @@ for b in (tbar := tqdm(range(epochs))):
     encoded_stim_1 = mymodel.encode_stimulus(batch_features_1)
     encoded_stim_2 = mymodel.encode_stimulus(batch_features_2)
     blank = torch.zeros_like(encoded_stim_1)
+    proj_stim_1 = mymodel.project_input(encoded_stim_1)
+    proj_stim_2 = mymodel.project_input(encoded_stim_2)
+    proj_blank = mymodel.project_input(blank)
     
     # -------------------------------------------------------------------------
     # 1. SAMPLE JITTERED EVENT TIMINGS PER TRIAL
@@ -214,8 +217,8 @@ for b in (tbar := tqdm(range(epochs))):
     
         stim_t = torch.where(
             is_stim1,
-            encoded_stim_1,
-            torch.where(is_stim2, encoded_stim_2, blank)
+            proj_stim_1,
+            torch.where(is_stim2, proj_stim_2, proj_blank)
         )
     
         hidden = mymodel.step(

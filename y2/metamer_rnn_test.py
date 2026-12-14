@@ -187,26 +187,29 @@ def main():
             encoded_stim_1 = mymodel.encode_stimulus(batch_features_1)
             encoded_stim_2 = mymodel.encode_stimulus(batch_features_2)
             blank = torch.zeros_like(encoded_stim_1)
+            proj_stim_1 = mymodel.project_input(encoded_stim_1)
+            proj_stim_2 = mymodel.project_input(encoded_stim_2)
+            proj_blank = mymodel.project_input(blank)
 
             hidden = mymodel.init_hidden(N_batch, device)
             eta_tilde = torch.randn_like(hidden)
             outputs = []
 
             for _ in range(prestim_timesteps):
-                hidden = mymodel.step(hidden, blank, eta_tilde * C, return_output=False)
+                hidden = mymodel.step(hidden, proj_blank, eta_tilde * C, return_output=False)
             for _ in range(stim_timesteps_1):
                 hidden = mymodel.step(
-                    hidden, encoded_stim_1, eta_tilde * C, return_output=False
+                    hidden, proj_stim_1, eta_tilde * C, return_output=False
                 )
             for _ in range(stim_timesteps_2):
                 hidden = mymodel.step(
-                    hidden, encoded_stim_2, eta_tilde * C, return_output=False
+                    hidden, proj_stim_2, eta_tilde * C, return_output=False
                 )
             for _ in range(delay_timesteps):
-                hidden = mymodel.step(hidden, blank, eta_tilde * C, return_output=False)
+                hidden = mymodel.step(hidden, proj_blank, eta_tilde * C, return_output=False)
             for _ in range(resp_timesteps):
                 hidden, out = mymodel.step(
-                    hidden, blank, eta_tilde * C, return_output=True
+                    hidden, proj_blank, eta_tilde * C, return_output=True
                 )
                 outputs.append(out)
 

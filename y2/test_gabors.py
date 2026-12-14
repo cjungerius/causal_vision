@@ -69,6 +69,8 @@ def main():
     eps1 = 0.8
     eps2 = (1.0 - eps1**2) ** 0.5
 
+    # Fixed timing at the midpoint of main_gabors.py's training jitter
+    # (prestim and delay each 5-15 timesteps during training -> 10 here)
     T_prestim = 0.1
     T_stim_1 = 0.25
     T_stim_2 = 0.25
@@ -173,21 +175,24 @@ def main():
             encoded_stim_1 = mymodel.encode_stimulus(batch_features_2)
             encoded_stim_2 = mymodel.encode_stimulus(batch_features_1)
             blank = torch.zeros_like(encoded_stim_1)
+            proj_stim_1 = mymodel.project_input(encoded_stim_1)
+            proj_stim_2 = mymodel.project_input(encoded_stim_2)
+            proj_blank = mymodel.project_input(blank)
 
             hidden = mymodel.init_hidden(N_batch, device)
             eta_tilde = torch.randn_like(hidden)
             outputs = []
 
             for t in range(prestim_timesteps):
-                hidden = mymodel.step(hidden, blank, eta_tilde * C, return_output=False)
+                hidden = mymodel.step(hidden, proj_blank, eta_tilde * C, return_output=False)
             for t in range(stim_timesteps_1):
-                hidden = mymodel.step(hidden, encoded_stim_1, eta_tilde * C, return_output=False)
+                hidden = mymodel.step(hidden, proj_stim_1, eta_tilde * C, return_output=False)
             for t in range(stim_timesteps_2):
-                hidden = mymodel.step(hidden, encoded_stim_2, eta_tilde * C, return_output=False)
+                hidden = mymodel.step(hidden, proj_stim_2, eta_tilde * C, return_output=False)
             for t in range(delay_timesteps):
-                hidden = mymodel.step(hidden, blank, eta_tilde * C, return_output=False)
+                hidden = mymodel.step(hidden, proj_blank, eta_tilde * C, return_output=False)
             for t in range(resp_timesteps):
-                hidden, out = mymodel.step(hidden, blank, eta_tilde * C, return_output=True)
+                hidden, out = mymodel.step(hidden, proj_blank, eta_tilde * C, return_output=True)
                 outputs.append(out)
 
             # -- Extact Model SHAPE -- 

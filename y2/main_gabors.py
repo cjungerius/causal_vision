@@ -57,8 +57,8 @@ mymodel.to(device)
 
 # Training parameters
 optimizer = torch.optim.Adam(mymodel.parameters(), lr=0.001)
-N = 32  # batch size (N=50 exceeds 8 GB VRAM on the RTX A1000)
-epochs = 4688  # keeps total trials ≈ 3000 * 50 = 150k
+N = 20  # batch size (jittered timing peaks ~5.5 GB at N=20 on the 8 GB RTX A1000)
+epochs = 7500  # keeps total trials = 3000 * 50 = 150k
 
 eps1 = 0.8
 eps2 = (1.0 - eps1**2) ** 0.5
@@ -191,39 +191,65 @@ for b in (tbar := tqdm(range(epochs))):
     encoded_stim_2 = mymodel.encode_stimulus(batch_features_1)
     blank = torch.zeros_like(encoded_stim_1)
 
+    # -------------------------------------------------------------------------
+    # 1. SAMPLE JITTERED EVENT TIMINGS PER TRIAL (as in main_clean.py)
+    # -------------------------------------------------------------------------
+    # Prestimulus and delay each jitter uniformly over 5-15 timesteps;
+    # stimulus and response durations stay fixed.
+    t_pre = torch.randint(5, 16, (N,), device=device)
+    t_s1_end = t_pre + stim_timesteps_1
+    t_s2_end = t_s1_end + stim_timesteps_2
+    t_delay = torch.randint(5, 16, (N,), device=device)
+    t_resp_start = t_s2_end + t_delay
+    t_resp_end = t_resp_start + resp_timesteps
+    T_max = int(t_resp_end.max().item())
+
+    # -------------------------------------------------------------------------
+    # 2. RUN UNIFIED RECURRENT LOOP
+    # -------------------------------------------------------------------------
     hidden = mymodel.init_hidden(N, device)
     eta_tilde = torch.randn_like(hidden)
-    outputs = []
+    # Project each input once; per-step selection then stores no new tensors
+    proj_stim_1 = mymodel.project_input(encoded_stim_1)
+    proj_stim_2 = mymodel.project_input(encoded_stim_2)
+    proj_blank = mymodel.project_input(blank)
 
-    # 1. Prestimulus
-    for t in range(prestim_timesteps):
+    # Only keep states from the earliest response start onwards (saves memory)
+    t_keep = int(t_resp_start.min().item())
+    hidden_history = []
+
+    for t in range(T_max):
         eta_tilde = eps1 * eta_tilde + eps2 * torch.randn_like(hidden)
-        hidden = mymodel.step(hidden, blank, eta_tilde * C, return_output=False)
 
-    # 2. Stimulus 1
-    for t in range(stim_timesteps_1):
-        eta_tilde = eps1 * eta_tilde + eps2 * torch.randn_like(hidden)
-        hidden = mymodel.step(hidden, encoded_stim_1, eta_tilde * C, return_output=False)
+        is_stim1 = ((t >= t_pre) & (t < t_s1_end)).view(N, 1, 1, 1)
+        is_stim2 = ((t >= t_s1_end) & (t < t_s2_end)).view(N, 1, 1, 1)
 
-    # 3. Stimulus 2
-    for t in range(stim_timesteps_2):
-        eta_tilde = eps1 * eta_tilde + eps2 * torch.randn_like(hidden)
-        hidden = mymodel.step(hidden, encoded_stim_2, eta_tilde * C, return_output=False)
+        proj_t = torch.where(
+            is_stim1, proj_stim_1, torch.where(is_stim2, proj_stim_2, proj_blank)
+        )
 
-    # 4. Delay
-    for t in range(delay_timesteps):
-        eta_tilde = eps1 * eta_tilde + eps2 * torch.randn_like(hidden)
-        hidden = mymodel.step(hidden, blank, eta_tilde * C, return_output=False)
+        hidden = mymodel.step(hidden, proj_t, eta_tilde * C, return_output=False)
+        if t >= t_keep:
+            hidden_history.append(hidden)
 
-    # 5. Response Phase
-    for t in range(resp_timesteps):
-        eta_tilde = eps1 * eta_tilde + eps2 * torch.randn_like(hidden)
-        hidden, out = mymodel.step(hidden, blank, eta_tilde * C, return_output=True)
-        outputs.append(out)
+    # -------------------------------------------------------------------------
+    # 3. GATHER RESPONSE-WINDOW STATES AND DECODE
+    # -------------------------------------------------------------------------
+    all_hidden = torch.stack(hidden_history, dim=1)  # (N, T_max - t_keep, C, H, W)
+    resp_indices = (t_resp_start - t_keep).unsqueeze(1) + torch.arange(
+        resp_timesteps, device=device
+    ).unsqueeze(0)
+    batch_idx = torch.arange(N, device=device).unsqueeze(1)
+    resp_hidden = all_hidden[batch_idx, resp_indices]  # (N, resp, C, H, W)
 
-    # POST-PROCESSING
-    decisions = torch.stack([o[0] for o in outputs], dim=1)
-    reconstructions = torch.stack([o[1] for o in outputs], dim=1)
+    # Match the processing inside mymodel.step()
+    rates = torch.relu(resp_hidden.reshape(N * resp_timesteps, *resp_hidden.shape[2:]))
+
+    decisions = mymodel.decision_head(rates).reshape(N, resp_timesteps, -1)
+    reconstructions = mymodel.decoder(rates)
+    reconstructions = reconstructions.reshape(
+        N, resp_timesteps, *reconstructions.shape[1:]
+    )
 
     # Reconstruction loss
     batch_targets_expanded = batch_targets.unsqueeze(1).expand_as(reconstructions)

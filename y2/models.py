@@ -169,10 +169,12 @@ class myConvRNN(nn.Module):
     def encode_stimulus(self, features):
         return self.visual_encoder(features)
 
-    def step(self, hidden, stimulus_input, noise=0.0, return_output=False):
+    def project_input(self, stimulus_input):
+        return self.W_in(stimulus_input)
+
+    def step(self, hidden, input_projection, noise=0.0, return_output=False):
         leaky_term = (1 - self.alpha) * hidden
         weighted_rates = self.W(F.relu(hidden))
-        input_projection = self.W_in(stimulus_input)
 
         integration_term = self.alpha * (weighted_rates + noise + input_projection)
         hidden = leaky_term + integration_term
@@ -204,13 +206,13 @@ class myConvRNN(nn.Module):
             if is_resp:
                 # Returns TWO items
                 hidden, out = self.step(
-                    hidden, input_seq[:, t], noise=noise_seq[:, t], return_output=True
+                    hidden, self.project_input(input_seq[:, t]), noise=noise_seq[:, t], return_output=True
                 )
                 outputs.append(out)
             else:
                 # Returns ONE item
                 hidden = self.step(
-                    hidden, input_seq[:, t], noise=noise_seq[:, t], return_output=False
+                    hidden, self.project_input(input_seq[:, t]), noise=noise_seq[:, t], return_output=False
                 )
 
         # Safely stack based on the task
