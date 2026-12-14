@@ -75,7 +75,7 @@ k_1 = 3
 k_2 = 8
 p_1 = 0.5
 p_2 = 0.5
-q = 0.9
+q = 0.5
 
 loss_ratio = 100.0
 
@@ -112,7 +112,7 @@ prob_no_q = torch.tensor(
 color_noise = VonMises(
     torch.tensor(0.0, device=device), torch.tensor(k_1, device=device)
 )
-shape_noise = VonMises(
+ori_noise = VonMises(
     torch.tensor(0.0, device=device), torch.tensor(k_2, device=device)
 )
 
@@ -136,33 +136,34 @@ gabor_lambda = 0.25
 for b in (tbar := tqdm(range(epochs))):
     optimizer.zero_grad()
 
-    # Continuous Angles (Colors: 0 to 2*pi | Shapes: 0 to pi)
+    # Continuous angles, both 0 to 2*pi. Orientations are in doubled-angle
+    # space: halved when drawing the Gabor, so visual orientation spans 0 to pi.
     target_colors = torch.rand(N, device=device) * 2 * torch.pi
     distractor_colors = torch.rand(N, device=device) * 2 * torch.pi
-    target_shapes = torch.rand(N, device=device) * 2 * torch.pi
-    distractor_shapes = torch.rand(N, device=device) * 2 * torch.pi
+    target_oris = torch.rand(N, device=device) * 2 * torch.pi
+    distractor_oris = torch.rand(N, device=device) * 2 * torch.pi
 
     class_vector = prob.multinomial(N, replacement=True)
 
     distractor_colors = torch.where(class_vector < 2, target_colors, distractor_colors)
-    distractor_shapes = torch.where(
+    distractor_oris = torch.where(
         (class_vector == 0) | (class_vector == 2),
-        target_shapes,
-        distractor_shapes,
+        target_oris,
+        distractor_oris,
     )
 
     # Add Observation noise directly in continuous space and wrap
     target_colors_obs = (target_colors + color_noise.sample((N,))) % (2 * torch.pi)
     distractor_colors_obs = (distractor_colors + color_noise.sample((N,))) % (2 * torch.pi)
-    
-    # Shapes wrap at pi (180 degrees)
-    target_shapes_obs = (target_shapes + shape_noise.sample((N,))) % (2 * torch.pi)
-    distractor_shapes_obs = (distractor_shapes + shape_noise.sample((N,))) % (2 * torch.pi)
+
+    # Orientations wrap at 2*pi in doubled-angle space (= 180 visual degrees)
+    target_oris_obs = (target_oris + ori_noise.sample((N,))) % (2 * torch.pi)
+    distractor_oris_obs = (distractor_oris + ori_noise.sample((N,))) % (2 * torch.pi)
 
     # Generate raw Gabors [-1, 1]
-    raw_images_1 = make_gabors(gabor_size, gabor_sigma, target_shapes_obs/2, gabor_lambda, 0.0, 1.0, device)
-    raw_images_2 = make_gabors(gabor_size, gabor_sigma, distractor_shapes_obs/2, gabor_lambda, 0.0, 1.0, device)
-    raw_target_images = make_gabors(gabor_size, gabor_sigma, target_shapes/2, gabor_lambda, 0.0, 1.0, device)
+    raw_images_1 = make_gabors(gabor_size, gabor_sigma, target_oris_obs/2, gabor_lambda, 0.0, 1.0, device)
+    raw_images_2 = make_gabors(gabor_size, gabor_sigma, distractor_oris_obs/2, gabor_lambda, 0.0, 1.0, device)
+    raw_target_images = make_gabors(gabor_size, gabor_sigma, target_oris/2, gabor_lambda, 0.0, 1.0, device)
 
     # Map to [0, 1] for masking colors properly
     batch_images_1 = (raw_images_1 + 1.0) / 2.0
@@ -181,7 +182,7 @@ for b in (tbar := tqdm(range(epochs))):
         # Apply target color RGB to the 2D Gabor target
         batch_target_images_rgb = batch_target_images.unsqueeze(1) * target_colors_rgb.view(N, 3, 1, 1)
 
-        # Normalize 
+        # Normalize
         batch_targets_preprocessed = tF.normalize(batch_target_images_rgb, mean=mean, std=std)
         batch_targets = feature_extractor(batch_targets_preprocessed)
 
@@ -256,39 +257,38 @@ for b in (tbar := tqdm(range(epochs))):
     recon_loss = criterion(reconstructions, batch_targets_expanded)
 
     # Decision loss
-    decision_loss = my_loss_rnn_2d(target_colors, target_shapes, decisions)
+    decision_loss = my_loss_rnn_2d(target_colors, target_oris, decisions)
 
     # Total loss
     loss = (recon_loss * loss_ratio) + decision_loss
 
     # Baseline comparisons
     with torch.no_grad():
-        # NOTE: IO now receives radians directly. Ensure ideal_observer_2d accounts for shapes in [0, pi)
+        # IO works in the same doubled-angle space as the model (orientations in [0, 2*pi))
         io_outputs = ideal_observer_2d(
             target_colors_obs,
-            target_shapes_obs,
+            target_oris_obs,
             distractor_colors_obs,
-            distractor_shapes_obs,
+            distractor_oris_obs,
             k_1, k_2, prob, device
         )
 
         no_int_outputs = ideal_observer_2d(
             target_colors_obs,
-            target_shapes_obs,
+            target_oris_obs,
             distractor_colors_obs,
-            distractor_shapes_obs,
+            distractor_oris_obs,
             k_1, k_2, prob_no_q, device
         )
 
-        io_shape_angles = torch.atan2(io_outputs[:, 3], io_outputs[:, 2])
+        io_ori_angles = torch.atan2(io_outputs[:, 3], io_outputs[:, 2])
         io_color_angles = torch.atan2(io_outputs[:, 1], io_outputs[:, 0])
 
-        # If IO uses sin(2*theta) for shapes, we must halve it. (Standard for 180-deg period).
-        # Otherwise, if it just outputs the standard angle, we leave it. Assuming halving here for pi-symmetry:
-        io_shape_rad = (io_shape_angles / 2.0) % torch.pi
-        
+        # Halve the IO's doubled-angle estimate to get the visual orientation for drawing
+        io_ori_rad = (io_ori_angles / 2.0) % torch.pi
+
         # 2. Reconstruct the image the IO "sees"
-        io_raw_images = make_gabors(gabor_size, gabor_sigma, io_shape_rad, gabor_lambda, 0.0, 1.0, device)
+        io_raw_images = make_gabors(gabor_size, gabor_sigma, io_ori_rad, gabor_lambda, 0.0, 1.0, device)
         io_batch_images = (io_raw_images + 1.0) / 2.0
 
         # Colorize using the IO's color estimate
@@ -296,11 +296,11 @@ for b in (tbar := tqdm(range(epochs))):
         io_images_rgb = io_batch_images.unsqueeze(1) * io_rgb.view(N, 3, 1, 1)
         io_images_preprocessed = tF.normalize(io_images_rgb, mean=mean, std=std)
         io_features = feature_extractor(io_images_preprocessed)
-        
+
         io_recon_loss = criterion(io_features, batch_targets)
 
-        io_loss = my_loss_2d(target_colors, target_shapes, io_outputs)
-        no_int_loss = my_loss_2d(target_colors, target_shapes, no_int_outputs)
+        io_loss = my_loss_2d(target_colors, target_oris, io_outputs)
+        no_int_loss = my_loss_2d(target_colors, target_oris, no_int_outputs)
 
     loss.backward()
     optimizer.step()
@@ -317,4 +317,4 @@ for b in (tbar := tqdm(range(epochs))):
 
 
 # save model
-torch.save(mymodel.state_dict(), "2d_conv_rnn_both_gabors_q9_target2.pth")
+torch.save(mymodel.state_dict(), "2d_conv_rnn_both_gabors_q5_target2.pth")

@@ -110,33 +110,33 @@ def main():
     # ---------------------------------------------------------
     print("Generating deterministic test grid...")
     n_c = 37
-    n_s = 37
+    n_o = 37
 
-    # Latent space spans [-pi, pi] for both color and shape
+    # Latent space spans [-pi, pi] for both color and orientation
     delta_c_vals = torch.linspace(-torch.pi, torch.pi, n_c)
-    delta_s_vals = torch.linspace(-torch.pi, torch.pi, n_s)
+    delta_o_vals = torch.linspace(-torch.pi, torch.pi, n_o)
 
     # 36 anchors to ensure the CNN grid aliasing is washed out
     n_targets = 36
     abs_targets_c = torch.linspace(0, 2*np.pi, n_targets+1)[:-1]
-    abs_targets_s = torch.linspace(0, 2*np.pi, n_targets+1)[:-1]
+    abs_targets_o = torch.linspace(0, 2*np.pi, n_targets+1)[:-1]
 
     all_target_c, all_dist_c = [], []
-    all_target_s, all_dist_s = [], []
+    all_target_o, all_dist_o = [], []
 
     for dc in delta_c_vals:
-        for ds in delta_s_vals:
-            for tc, ts in zip(abs_targets_c, abs_targets_s):
+        for d_o in delta_o_vals:
+            for tc, t_o in zip(abs_targets_c, abs_targets_o):
                 all_target_c.append(tc.item())
                 all_dist_c.append((tc.item() + dc.item()) % (2*np.pi))
-                all_target_s.append(ts.item())
-                all_dist_s.append((ts.item() + ds.item()) % (2*np.pi))
+                all_target_o.append(t_o.item())
+                all_dist_o.append((t_o.item() + d_o.item()) % (2*np.pi))
 
     dataset = TensorDataset(
         torch.tensor(all_target_c, dtype=torch.float32),
         torch.tensor(all_dist_c, dtype=torch.float32),
-        torch.tensor(all_target_s, dtype=torch.float32),
-        torch.tensor(all_dist_s, dtype=torch.float32)
+        torch.tensor(all_target_o, dtype=torch.float32),
+        torch.tensor(all_dist_o, dtype=torch.float32)
     )
     dataloader = DataLoader(dataset, batch_size=batch_size, shuffle=False)
 
@@ -151,17 +151,17 @@ def main():
     # ---------------------------------------------------------
     print("Evaluating model...")
     with torch.no_grad():
-        for batch_tc, batch_dc, batch_ts, batch_ds in tqdm(dataloader):
+        for batch_tc, batch_dc, batch_to, batch_do in tqdm(dataloader):
             batch_tc = batch_tc.to(device)
             batch_dc = batch_dc.to(device)
-            batch_ts = batch_ts.to(device)
-            batch_ds = batch_ds.to(device)
+            batch_to = batch_to.to(device)
+            batch_do = batch_do.to(device)
 
             N_batch = batch_tc.size(0)
 
             # Generate Gabors and divide the latent angle by 2 to map to visual orientation
-            raw_images_1 = make_gabors(gabor_size, gabor_sigma, batch_ts / 2.0, gabor_lambda, 0.0, 1.0, device)
-            raw_images_2 = make_gabors(gabor_size, gabor_sigma, batch_ds / 2.0, gabor_lambda, 0.0, 1.0, device)
+            raw_images_1 = make_gabors(gabor_size, gabor_sigma, batch_to / 2.0, gabor_lambda, 0.0, 1.0, device)
+            raw_images_2 = make_gabors(gabor_size, gabor_sigma, batch_do / 2.0, gabor_lambda, 0.0, 1.0, device)
 
             batch_images_1 = (raw_images_1 + 1.0) / 2.0
             batch_images_2 = (raw_images_2 + 1.0) / 2.0
@@ -197,23 +197,23 @@ def main():
                 hidden, out = mymodel.step(hidden, proj_blank, eta_tilde * C, return_output=True)
                 outputs.append(out)
 
-            # -- Extact Model SHAPE --
+            # -- Extact Model ORIENTATION --
             decisions = torch.stack([o[0] for o in outputs], dim=1)
             mean_decisions = decisions.mean(dim=1)
-            # Indices 2 and 3 correspond to the shape cos/sin outputs
-            model_shape_angles = torch.atan2(mean_decisions[:, 3], mean_decisions[:, 2])
+            # Indices 2 and 3 correspond to the orientation cos/sin outputs
+            model_ori_angles = torch.atan2(mean_decisions[:, 3], mean_decisions[:, 2])
             # Indices 0 and 1 correspond to the color cos/sin outputs
             model_color_angles = torch.atan2(mean_decisions[:, 1], mean_decisions[:, 0])
 
-            # -- Extract IO SHAPE and COLOR --
-            io_outputs = ideal_observer_2d(batch_tc, batch_ts, batch_dc, batch_ds, k_1, k_2, prob, device)
-            io_shape_angles = torch.atan2(io_outputs[:, 3], io_outputs[:, 2])
+            # -- Extract IO ORIENTATION and COLOR --
+            io_outputs = ideal_observer_2d(batch_tc, batch_to, batch_dc, batch_do, k_1, k_2, prob, device)
+            io_ori_angles = torch.atan2(io_outputs[:, 3], io_outputs[:, 2])
             io_color_angles = torch.atan2(io_outputs[:, 1], io_outputs[:, 0])
 
-            # -- Compute SHAPE Biases (Response - Target) --
+            # -- Compute ORIENTATION Biases (Response - Target) --
             # Note: We divide the error by 2 to map it from Latent Error to Visual Error!
-            model_err = angle_diff(model_shape_angles, batch_ts) / 2.0
-            io_err = angle_diff(io_shape_angles, batch_ts) / 2.0
+            model_err = angle_diff(model_ori_angles, batch_to) / 2.0
+            io_err = angle_diff(io_ori_angles, batch_to) / 2.0
 
             # -- Compute COLOR Biases (Response - Target), already in hue angle --
             model_c_err = angle_diff(model_color_angles, batch_tc)
@@ -227,13 +227,13 @@ def main():
             # -- Collect Data for JSON Export --
             tc_list = batch_tc.cpu().tolist()
             dc_list = batch_dc.cpu().tolist()
-            # Divide shapes by 2 before exporting so downstream R scripts parse them as visual degrees natively
-            ts_list = (batch_ts.cpu() / 2.0).tolist()
-            ds_list = (batch_ds.cpu() / 2.0).tolist()
-            m_resp_list = (model_shape_angles.cpu() / 2.0).tolist()
-            io_resp_list = (io_shape_angles.cpu() / 2.0).tolist()
-            m_err_list = model_err.cpu().tolist()
-            io_err_list = io_err.cpu().tolist()
+            # Divide orientations by 2 before exporting so downstream R scripts parse them as visual degrees natively
+            t_ori_list = (batch_to.cpu() / 2.0).tolist()
+            d_ori_list = (batch_do.cpu() / 2.0).tolist()
+            m_o_resp_list = (model_ori_angles.cpu() / 2.0).tolist()
+            io_o_resp_list = (io_ori_angles.cpu() / 2.0).tolist()
+            m_o_err_list = model_err.cpu().tolist()
+            io_o_err_list = io_err.cpu().tolist()
             m_c_resp_list = model_color_angles.cpu().tolist()
             io_c_resp_list = io_color_angles.cpu().tolist()
             m_c_err_list = model_c_err.cpu().tolist()
@@ -243,14 +243,12 @@ def main():
                 export_data.append({
                     "target_color_rad": tc_list[i],
                     "distractor_color_rad": dc_list[i],
-                    "target_shape_rad": ts_list[i],
-                    "distractor_shape_rad": ds_list[i],
-                    "model_response_rad": m_resp_list[i],
-                    "io_response_rad": io_resp_list[i],
-                    # Reusing the 'model_bias_rad' key so your old R and Python plotting scripts still work out of the box!
-                    "model_bias_rad": m_err_list[i],
-                    "io_bias_rad": io_err_list[i],
-                    # Color equivalents (the keys above are shape)
+                    "target_ori_rad": t_ori_list[i],
+                    "distractor_ori_rad": d_ori_list[i],
+                    "model_ori_response_rad": m_o_resp_list[i],
+                    "io_ori_response_rad": io_o_resp_list[i],
+                    "model_ori_bias_rad": m_o_err_list[i],
+                    "io_ori_bias_rad": io_o_err_list[i],
                     "model_color_response_rad": m_c_resp_list[i],
                     "io_color_response_rad": io_c_resp_list[i],
                     "model_color_bias_rad": m_c_err_list[i],
@@ -260,7 +258,7 @@ def main():
     # ---------------------------------------------------------
     # EXPORT RESULTS
     # ---------------------------------------------------------
-    json_path = "evaluation_results_gabors_shape_q5_target2.json"
+    json_path = "evaluation_results_gabors_ori_q5_target2.json"
     print(f"Exporting raw results to '{json_path}'...")
     with open(json_path, "w") as f:
         json.dump(export_data, f)
@@ -268,8 +266,8 @@ def main():
     # ---------------------------------------------------------
     # MATPLOTLIB QUICK VISUALIZATION
     # ---------------------------------------------------------
-    model_errors = torch.cat(model_errors).view(n_c, n_s, n_targets)
-    io_errors = torch.cat(io_errors).view(n_c, n_s, n_targets)
+    model_errors = torch.cat(model_errors).view(n_c, n_o, n_targets)
+    io_errors = torch.cat(io_errors).view(n_c, n_o, n_targets)
 
     # Average over absolute target baselines
     model_bias_rad = model_errors.mean(dim=2)
@@ -279,40 +277,40 @@ def main():
     io_bias_deg = torch.rad2deg(io_bias_rad)
 
     # Delta axes in degrees for plotting
-    # Shape is divided by 2 to reflect physical visual degrees [-90, 90]
+    # Orientation is divided by 2 to reflect physical visual degrees [-90, 90]
     delta_c_deg = torch.rad2deg(delta_c_vals).numpy()
-    delta_s_deg = torch.rad2deg(delta_s_vals).numpy() / 2.0
+    delta_o_deg = torch.rad2deg(delta_o_vals).numpy() / 2.0
 
-    # Color biases, same grid layout (n_c, n_s, n_targets)
+    # Color biases, same grid layout (n_c, n_o, n_targets)
     model_c_bias_deg = torch.rad2deg(
-        torch.cat(model_c_errors).view(n_c, n_s, n_targets).mean(dim=2)
+        torch.cat(model_c_errors).view(n_c, n_o, n_targets).mean(dim=2)
     )
     io_c_bias_deg = torch.rad2deg(
-        torch.cat(io_c_errors).view(n_c, n_s, n_targets).mean(dim=2)
+        torch.cat(io_c_errors).view(n_c, n_o, n_targets).mean(dim=2)
     )
 
     # Row 1: 1D bias curves per dimension.
-    # Row 2: 2D shape-bias heatmaps. Row 3: 2D color-bias heatmaps.
+    # Row 2: 2D orientation-bias heatmaps. Row 3: 2D color-bias heatmaps.
     fig, axes = plt.subplots(3, 2, figsize=(14, 15))
-    ax_shape, ax_color = axes[0]
+    ax_ori, ax_color = axes[0]
     ax_model2d, ax_io2d = axes[1]
     ax_model2d_c, ax_io2d_c = axes[2]
 
-    # 1a. 1D Shape Bias vs delta shape (averaged over delta color, dim=0)
+    # 1a. 1D Orientation Bias vs delta orientation (averaged over delta color, dim=0)
     model_bias_1d = model_bias_deg.mean(dim=0).numpy()
     io_bias_1d = io_bias_deg.mean(dim=0).numpy()
 
-    ax_shape.plot(delta_s_deg, model_bias_1d, label='Model Bias', color='blue', linewidth=2)
-    ax_shape.plot(delta_s_deg, io_bias_1d, label='Ideal Observer', color='red', linestyle='--', linewidth=2)
-    ax_shape.axhline(0, color='black', linestyle=':', alpha=0.5)
-    ax_shape.set_xlabel(r'$\Delta$ Shape (Distractor - Target) [visual deg]')
-    ax_shape.set_ylabel('Mean Shape Bias (Response - Target) [visual deg]')
-    ax_shape.set_title(r'1D Shape Bias (Averaged over all $\Delta$ colors)')
-    ax_shape.legend()
-    ax_shape.grid(True, alpha=0.3)
-    ax_shape.set_xlim([-90, 90])
+    ax_ori.plot(delta_o_deg, model_bias_1d, label='Model Bias', color='blue', linewidth=2)
+    ax_ori.plot(delta_o_deg, io_bias_1d, label='Ideal Observer', color='red', linestyle='--', linewidth=2)
+    ax_ori.axhline(0, color='black', linestyle=':', alpha=0.5)
+    ax_ori.set_xlabel(r'$\Delta$ Orientation (Distractor - Target) [visual deg]')
+    ax_ori.set_ylabel('Mean Orientation Bias (Response - Target) [visual deg]')
+    ax_ori.set_title(r'1D Orientation Bias (Averaged over all $\Delta$ colors)')
+    ax_ori.legend()
+    ax_ori.grid(True, alpha=0.3)
+    ax_ori.set_xlim([-90, 90])
 
-    # 1b. 1D Color Bias vs delta color (averaged over delta shape, dim=1)
+    # 1b. 1D Color Bias vs delta color (averaged over delta orientation, dim=1)
     model_c_bias_1d = model_c_bias_deg.mean(dim=1).numpy()
     io_c_bias_1d = io_c_bias_deg.mean(dim=1).numpy()
 
@@ -321,13 +319,13 @@ def main():
     ax_color.axhline(0, color='black', linestyle=':', alpha=0.5)
     ax_color.set_xlabel(r'$\Delta$ Color (Distractor - Target) [deg]')
     ax_color.set_ylabel('Mean Color Bias (Response - Target) [deg]')
-    ax_color.set_title(r'1D Color Bias (Averaged over all $\Delta$ shapes)')
+    ax_color.set_title(r'1D Color Bias (Averaged over all $\Delta$ orientations)')
     ax_color.legend()
     ax_color.grid(True, alpha=0.3)
     ax_color.set_xlim([-180, 180])
 
     # 2D Heatmaps
-    # Extent mapping [X_min, X_max, Y_min, Y_max] = [Color, Shape]
+    # Extent mapping [X_min, X_max, Y_min, Y_max] = [Color, Orientation]
     extent = [-180, 180, -90, 90]
 
     def plot_heatmap_pair(ax_model, ax_io, model_bias, io_bias, dim_name, unit):
@@ -340,17 +338,17 @@ def main():
             )
             ax.set_title(f'{who} 2D {dim_name} Bias')
             ax.set_xlabel(r'$\Delta$ Color (Distractor - Target) [deg]')
-            ax.set_ylabel(r'$\Delta$ Shape (Distractor - Target) [visual deg]')
+            ax.set_ylabel(r'$\Delta$ Orientation (Distractor - Target) [visual deg]')
             fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04, label=f"{dim_name} Bias ({unit})")
 
-    # 2. Shape bias heatmaps (Model, Ideal Observer)
-    plot_heatmap_pair(ax_model2d, ax_io2d, model_bias_deg, io_bias_deg, 'Shape', 'visual deg')
+    # 2. Orientation bias heatmaps (Model, Ideal Observer)
+    plot_heatmap_pair(ax_model2d, ax_io2d, model_bias_deg, io_bias_deg, 'Orientation', 'visual deg')
 
     # 3. Color bias heatmaps (Model, Ideal Observer)
     plot_heatmap_pair(ax_model2d_c, ax_io2d_c, model_c_bias_deg, io_c_bias_deg, 'Color', 'deg')
 
     plt.tight_layout()
-    plot_path = "evaluation_plots_gabors_shape_q5_target2.png"
+    plot_path = "evaluation_plots_gabors_ori_q5_target2.png"
     plt.savefig(plot_path, dpi=300)
     print(f"Plots saved as '{plot_path}'.")
     plt.show()
