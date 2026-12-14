@@ -16,5 +16,8 @@ dist/
 wheels/
 *.egg-info
 
+*.pth
+*.json
+
 # Virtual environments
 .venv
