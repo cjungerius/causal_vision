@@ -244,8 +244,8 @@ def main():
             io_c_err = angle_diff(io_color_angles, batch_tc)
 
             # -- Resultant vector lengths --
-            model_R_c = decisions[..., :2].norm(dim=-1).mean(dim=1)
-            model_R_o = decisions[..., 2:].norm(dim=-1).mean(dim=1)
+            model_R_c = mean_decisions[:, :2].norm(dim=-1)
+            model_R_o = mean_decisions[:, 2:].norm(dim=-1)
             io_R_c = io_outputs[:, :2].norm(dim=-1)
             io_R_o = io_outputs[:, 2:].norm(dim=-1)
 
