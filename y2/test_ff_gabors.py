@@ -1,0 +1,277 @@
+"""
+Evaluation for the feedforward model trained by ff_gabors.py.
+
+"""
+
+import torch
+from torch.utils.data import TensorDataset, DataLoader
+from matplotlib import pyplot as plt
+import numpy as np
+from tqdm import tqdm
+import json
+
+from lib import (
+    preprocess,
+    ideal_observer_2d,
+    make_gabors,
+)
+from models import myConvFF, get_feature_extractor
+
+
+def angle_diff(a, b):
+    """Computes the shortest angular difference (a - b) wrapped to [-pi, pi]."""
+    return (a - b + torch.pi) % (2 * torch.pi) - torch.pi
+
+
+def main():
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    feature_extractor = get_feature_extractor(device)
+    feature_extractor.eval()
+
+    # Must match the architecture used in ff_gabors.py
+    mymodel = myConvFF(task="both", hidden_channels=512, n_hidden_layers=3, output_size=4)
+
+    checkpoint = "2d_conv_ff_both_gabors_q5_target2.pth"
+    try:
+        mymodel.load_state_dict(torch.load(checkpoint, map_location=device))
+        print(f"Successfully loaded '{checkpoint}'.")
+    except FileNotFoundError:
+        print(f"Warning: '{checkpoint}' not found, running with untrained weights.")
+
+    mymodel.to(device)
+    mymodel.eval()
+
+    # ---------------------------------------------------------
+    # PARAMETERS
+    # ---------------------------------------------------------
+    batch_size = 64
+
+    # Generative model parameters — keep in sync with ff_gabors.py
+    k_1 = 5
+    k_2 = 5
+    p_1 = 0.5
+    p_2 = 0.5
+    q = 0.5
+
+    r = (p_1 * (1.0 - p_1) * p_2 * (1.0 - p_2)) ** 0.5
+    prob = torch.tensor(
+        [
+            p_1 * p_2 + q * r,
+            p_1 * (1.0 - p_2) - q * r,
+            (1.0 - p_1) * p_2 - q * r,
+            (1.0 - p_1) * (1.0 - p_2) + q * r,
+        ],
+        device=device,
+    )
+
+    gabor_size = 224
+    gabor_sigma = 0.4
+    gabor_lambda = 0.25
+
+    # ---------------------------------------------------------
+    # BUILD DETERMINISTIC GRID (LATENT SPACE)
+    # ---------------------------------------------------------
+    print("Generating deterministic test grid...")
+    n_c = 37
+    n_o = 37
+
+    # Latent space spans [-pi, pi] for both color and orientation
+    delta_c_vals = torch.linspace(-torch.pi, torch.pi, n_c)
+    delta_o_vals = torch.linspace(-torch.pi, torch.pi, n_o)
+
+    # 36 anchors to ensure the CNN grid aliasing is washed out
+    n_targets = 36
+    abs_targets_c = torch.linspace(0, 2 * np.pi, n_targets + 1)[:-1]
+    abs_targets_o = torch.linspace(0, 2 * np.pi, n_targets + 1)[:-1]
+
+    all_target_c, all_dist_c = [], []
+    all_target_o, all_dist_o = [], []
+
+    for dc in delta_c_vals:
+        for d_o in delta_o_vals:
+            for tc, t_o in zip(abs_targets_c, abs_targets_o):
+                all_target_c.append(tc.item())
+                all_dist_c.append((tc.item() + dc.item()) % (2 * np.pi))
+                all_target_o.append(t_o.item())
+                all_dist_o.append((t_o.item() + d_o.item()) % (2 * np.pi))
+
+    dataset = TensorDataset(
+        torch.tensor(all_target_c, dtype=torch.float32),
+        torch.tensor(all_dist_c, dtype=torch.float32),
+        torch.tensor(all_target_o, dtype=torch.float32),
+        torch.tensor(all_dist_o, dtype=torch.float32),
+    )
+    dataloader = DataLoader(dataset, batch_size=batch_size, shuffle=False)
+
+    model_errors = []
+    io_errors = []
+    model_c_errors = []
+    io_c_errors = []
+    export_data = []
+
+    # ---------------------------------------------------------
+    # EVALUATION LOOP
+    # ---------------------------------------------------------
+    print("Evaluating model...")
+    with torch.no_grad():
+        for batch_tc, batch_dc, batch_to, batch_do in tqdm(dataloader):
+            batch_tc = batch_tc.to(device)
+            batch_dc = batch_dc.to(device)
+            batch_to = batch_to.to(device)
+            batch_do = batch_do.to(device)
+
+            N_batch = batch_tc.size(0)
+
+            # Generate Gabors and divide the latent angle by 2 to map to visual orientation
+            raw_target = make_gabors(gabor_size, gabor_sigma, batch_to / 2.0, gabor_lambda, 0.0, 1.0, device)
+            raw_distractor = make_gabors(gabor_size, gabor_sigma, batch_do / 2.0, gabor_lambda, 0.0, 1.0, device)
+
+            target_images = (raw_target + 1.0) / 2.0
+            distractor_images = (raw_distractor + 1.0) / 2.0
+
+            target_features = feature_extractor(preprocess(target_images, batch_tc, device))
+            distractor_features = feature_extractor(preprocess(distractor_images, batch_dc, device))
+
+            # Distractor in the first slot, target in the second (matches ff_gabors.py)
+            decisions, _ = mymodel(distractor_features, target_features)
+
+            # -- Model ORIENTATION (outputs 2, 3) and COLOR (outputs 0, 1) --
+            model_ori_angles = torch.atan2(decisions[:, 3], decisions[:, 2])
+            model_color_angles = torch.atan2(decisions[:, 1], decisions[:, 0])
+
+            # -- IO ORIENTATION and COLOR --
+            io_outputs = ideal_observer_2d(batch_tc, batch_to, batch_dc, batch_do, k_1, k_2, prob, device)
+            io_ori_angles = torch.atan2(io_outputs[:, 3], io_outputs[:, 2])
+            io_color_angles = torch.atan2(io_outputs[:, 1], io_outputs[:, 0])
+
+            # -- ORIENTATION Biases (Response - Target) --
+            # Divide the error by 2 to map it from latent error to visual error
+            model_err = angle_diff(model_ori_angles, batch_to) / 2.0
+            io_err = angle_diff(io_ori_angles, batch_to) / 2.0
+
+            # -- COLOR Biases (Response - Target), already in hue angle --
+            model_c_err = angle_diff(model_color_angles, batch_tc)
+            io_c_err = angle_diff(io_color_angles, batch_tc)
+
+            model_errors.append(model_err.cpu())
+            io_errors.append(io_err.cpu())
+            model_c_errors.append(model_c_err.cpu())
+            io_c_errors.append(io_c_err.cpu())
+
+            # -- Collect Data for JSON Export --
+            tc_list = batch_tc.cpu().tolist()
+            dc_list = batch_dc.cpu().tolist()
+            # Orientations halved so they are exported as visual angles
+            t_ori_list = (batch_to.cpu() / 2.0).tolist()
+            d_ori_list = (batch_do.cpu() / 2.0).tolist()
+            m_o_resp_list = (model_ori_angles.cpu() / 2.0).tolist()
+            io_o_resp_list = (io_ori_angles.cpu() / 2.0).tolist()
+            m_o_err_list = model_err.cpu().tolist()
+            io_o_err_list = io_err.cpu().tolist()
+            m_c_resp_list = model_color_angles.cpu().tolist()
+            io_c_resp_list = io_color_angles.cpu().tolist()
+            m_c_err_list = model_c_err.cpu().tolist()
+            io_c_err_list = io_c_err.cpu().tolist()
+
+            for i in range(N_batch):
+                export_data.append({
+                    "target_color_rad": tc_list[i],
+                    "distractor_color_rad": dc_list[i],
+                    "target_ori_rad": t_ori_list[i],
+                    "distractor_ori_rad": d_ori_list[i],
+                    "model_ori_response_rad": m_o_resp_list[i],
+                    "io_ori_response_rad": io_o_resp_list[i],
+                    "model_ori_bias_rad": m_o_err_list[i],
+                    "io_ori_bias_rad": io_o_err_list[i],
+                    "model_color_response_rad": m_c_resp_list[i],
+                    "io_color_response_rad": io_c_resp_list[i],
+                    "model_color_bias_rad": m_c_err_list[i],
+                    "io_color_bias_rad": io_c_err_list[i],
+                })
+
+    # ---------------------------------------------------------
+    # EXPORT RESULTS
+    # ---------------------------------------------------------
+    json_path = "evaluation_results_ff_gabors_ori_q5_target2.json"
+    print(f"Exporting raw results to '{json_path}'...")
+    with open(json_path, "w") as f:
+        json.dump(export_data, f)
+
+    # ---------------------------------------------------------
+    # MATPLOTLIB QUICK VISUALIZATION
+    # ---------------------------------------------------------
+    # Average over absolute target baselines; grid layout is (n_c, n_o, n_targets)
+    def to_bias_deg(errors):
+        return torch.rad2deg(torch.cat(errors).view(n_c, n_o, n_targets).mean(dim=2))
+
+    model_bias_deg = to_bias_deg(model_errors)
+    io_bias_deg = to_bias_deg(io_errors)
+    model_c_bias_deg = to_bias_deg(model_c_errors)
+    io_c_bias_deg = to_bias_deg(io_c_errors)
+
+    # Delta axes in degrees; orientation halved to visual degrees [-90, 90]
+    delta_c_deg = torch.rad2deg(delta_c_vals).numpy()
+    delta_o_deg = torch.rad2deg(delta_o_vals).numpy() / 2.0
+
+    # Row 1: 1D bias curves per dimension.
+    # Row 2: 2D orientation-bias heatmaps. Row 3: 2D color-bias heatmaps.
+    fig, axes = plt.subplots(3, 2, figsize=(14, 15))
+    ax_ori, ax_color = axes[0]
+    ax_model2d, ax_io2d = axes[1]
+    ax_model2d_c, ax_io2d_c = axes[2]
+
+    # 1a. 1D Orientation Bias vs delta orientation (averaged over delta color, dim=0)
+    ax_ori.plot(delta_o_deg, model_bias_deg.mean(dim=0).numpy(), label='FF Model Bias', color='blue', linewidth=2)
+    ax_ori.plot(delta_o_deg, io_bias_deg.mean(dim=0).numpy(), label='Ideal Observer', color='red', linestyle='--', linewidth=2)
+    ax_ori.axhline(0, color='black', linestyle=':', alpha=0.5)
+    ax_ori.set_xlabel(r'$\Delta$ Orientation (Distractor - Target) [visual deg]')
+    ax_ori.set_ylabel('Mean Orientation Bias (Response - Target) [visual deg]')
+    ax_ori.set_title(r'1D Orientation Bias (Averaged over all $\Delta$ colors)')
+    ax_ori.legend()
+    ax_ori.grid(True, alpha=0.3)
+    ax_ori.set_xlim([-90, 90])
+
+    # 1b. 1D Color Bias vs delta color (averaged over delta orientation, dim=1)
+    ax_color.plot(delta_c_deg, model_c_bias_deg.mean(dim=1).numpy(), label='FF Model Bias', color='blue', linewidth=2)
+    ax_color.plot(delta_c_deg, io_c_bias_deg.mean(dim=1).numpy(), label='Ideal Observer', color='red', linestyle='--', linewidth=2)
+    ax_color.axhline(0, color='black', linestyle=':', alpha=0.5)
+    ax_color.set_xlabel(r'$\Delta$ Color (Distractor - Target) [deg]')
+    ax_color.set_ylabel('Mean Color Bias (Response - Target) [deg]')
+    ax_color.set_title(r'1D Color Bias (Averaged over all $\Delta$ orientations)')
+    ax_color.legend()
+    ax_color.grid(True, alpha=0.3)
+    ax_color.set_xlim([-180, 180])
+
+    # 2D Heatmaps
+    # Extent mapping [X_min, X_max, Y_min, Y_max] = [Color, Orientation]
+    extent = [-180, 180, -90, 90]
+
+    def plot_heatmap_pair(ax_model, ax_io, model_bias, io_bias, dim_name, unit):
+        # Shared, symmetric color scale within each model/IO pair
+        abs_max = max(model_bias.abs().max().item(), io_bias.abs().max().item())
+        for ax, bias, who in [(ax_model, model_bias, 'FF Model'), (ax_io, io_bias, 'Ideal Observer')]:
+            im = ax.imshow(
+                bias.T, origin='lower', extent=extent,
+                cmap='coolwarm', aspect='auto', vmin=-abs_max, vmax=abs_max
+            )
+            ax.set_title(f'{who} 2D {dim_name} Bias')
+            ax.set_xlabel(r'$\Delta$ Color (Distractor - Target) [deg]')
+            ax.set_ylabel(r'$\Delta$ Orientation (Distractor - Target) [visual deg]')
+            fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04, label=f"{dim_name} Bias ({unit})")
+
+    # 2. Orientation bias heatmaps (Model, Ideal Observer)
+    plot_heatmap_pair(ax_model2d, ax_io2d, model_bias_deg, io_bias_deg, 'Orientation', 'visual deg')
+
+    # 3. Color bias heatmaps (Model, Ideal Observer)
+    plot_heatmap_pair(ax_model2d_c, ax_io2d_c, model_c_bias_deg, io_c_bias_deg, 'Color', 'deg')
+
+    plt.tight_layout()
+    plot_path = "evaluation_plots_ff_gabors_ori_q5_target2.png"
+    plt.savefig(plot_path, dpi=300)
+    print(f"Plots saved as '{plot_path}'.")
+    plt.show()
+
+
+if __name__ == "__main__":
+    main()
