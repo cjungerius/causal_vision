@@ -222,6 +222,107 @@ class myConvRNN(nn.Module):
             return torch.stack(outputs, dim=1)
 
 
+class myConvFF(nn.Module):
+    """
+    Feedforward (non-recurrent) counterpart to myConvRNN.
+
+    Both stimuli are encoded with the same visual encoder as myConvRNN, the
+    two encodings are concatenated along the channel dimension (stimulus 1
+    first, so order is preserved), and passed through a stack of conv hidden
+    layers instead of a recurrent core. The decision head and decoder are
+    identical to myConvRNN's, but a single output is returned per trial
+    instead of one per response timestep.
+
+    Outputs (from forward):
+        task="decision":       (B, output_size)
+        task="reconstruction": (B, in_channels, 56, 56)
+        task="both":           ((B, output_size), (B, in_channels, 56, 56))
+    """
+
+    def __init__(
+        self,
+        in_channels: int = 128,
+        hidden_channels: int = 256,
+        n_hidden_layers: int = 3,
+        task: str = "decision",
+        decision_head_size: int = 256,
+        output_size: int = 4,
+    ):
+        super().__init__()
+
+        self.task = task
+        self.hidden_channels = hidden_channels
+
+        # Encoder — same architecture as myConvRNN, shared across both stimuli
+        # (B, in_channels, 56, 56) -> (B, 512, 14, 14)
+        self.visual_encoder = nn.Sequential(
+            nn.Conv2d(in_channels, 256, kernel_size=3, stride=2, padding=1),
+            nn.GroupNorm(32, 256),
+            nn.ReLU(),
+            nn.Conv2d(256, 512, kernel_size=3, stride=2, padding=1),
+            nn.GroupNorm(32, 512),
+            nn.ReLU(),
+        )
+
+        # Feedforward core replacing the recurrence
+        # (B, 1024, 14, 14) -> (B, hidden_channels, 14, 14)
+        layers = []
+        layer_in = 2 * 512
+        for _ in range(n_hidden_layers):
+            layers += [
+                nn.Conv2d(layer_in, hidden_channels, kernel_size=3, padding=1),
+                nn.GroupNorm(32, hidden_channels),
+                nn.ReLU(),
+            ]
+            layer_in = hidden_channels
+        self.core = nn.Sequential(*layers)
+
+        # Decision head — same as myConvRNN
+        if self.task in ["decision", "both"]:
+            self.decision_head = nn.Sequential(
+                nn.AdaptiveAvgPool2d((1, 1)),
+                nn.Flatten(1),
+                nn.Linear(hidden_channels, decision_head_size),
+                nn.ReLU(),
+                nn.Linear(decision_head_size, output_size),
+            )
+
+        # Decoder head — same as myConvRNN, returns (B, in_channels, 56, 56)
+        if self.task in ["reconstruction", "both"]:
+            self.decoder = nn.Sequential(
+                nn.Conv2d(hidden_channels, 512, kernel_size=3, padding=1),
+                nn.GroupNorm(32, 512),
+                nn.ReLU(),
+                nn.Upsample(scale_factor=2, mode="bilinear", align_corners=False),
+                nn.Conv2d(512, 256, kernel_size=3, padding=1),
+                nn.GroupNorm(32, 256),
+                nn.ReLU(),
+                nn.Upsample(scale_factor=2, mode="bilinear", align_corners=False),
+                nn.Conv2d(256, in_channels, kernel_size=3, padding=1),
+            )
+
+    def encode_stimulus(self, features):
+        return self.visual_encoder(features)
+
+    def forward(self, features_1, features_2):
+        """
+        features_1, features_2: feature-extractor outputs for stimulus 1 and 2,
+        each of shape (B, in_channels, 56, 56).
+        """
+        x = torch.cat(
+            [self.encode_stimulus(features_1), self.encode_stimulus(features_2)],
+            dim=1,
+        )
+        h = self.core(x)
+
+        if self.task == "decision":
+            return self.decision_head(h)
+        elif self.task == "reconstruction":
+            return self.decoder(h)
+        elif self.task == "both":
+            return self.decision_head(h), self.decoder(h)
+
+
 class FeatureToImageDecoder(nn.Module):
     def __init__(self, in_channels: int = 128):
         super().__init__()
