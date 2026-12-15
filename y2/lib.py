@@ -1,12 +1,63 @@
-from PIL import Image
-import torch
-from torch import nn
-import torch.nn.functional as F
 import os
-import torchvision.transforms.functional as tF
+
 import numpy as np
+import torch
+import torch.nn.functional as F
+import torchvision.transforms.functional as tF
+from odak.learn.perception.color_conversion import rgb_2_ycrcb, ycrcb_2_rgb
+from odak.learn.perception.spatial_steerable_pyramid import pad_image_for_pyramid
+from PIL import Image
 from skimage.color import lab2rgb
+from torch import nn
 from torch.special import i0, i1
+
+# metamers
+
+
+def gen_metamer(metamer_loss, image, gaze):
+    """Fresh-noise version of odak's MetamerMSELoss.gen_metamer.
+    Only real fix is that RNG is now seeded correctly.
+    """
+    ml = metamer_loss.metameric_loss
+    image = rgb_2_ycrcb(image)
+    image_size = image.size()
+    image = pad_image_for_pyramid(image, ml.n_pyramid_levels)
+
+    target_stats = ml.calc_statsmaps(image, gaze=gaze, alpha=ml.alpha)
+    target_means = target_stats[::2]
+    target_stdevs = target_stats[1::2]
+
+    noise_image = torch.rand_like(image)
+    noise_pyramid = ml.pyramid_maker.construct_pyramid(noise_image, ml.n_pyramid_levels)
+    input_pyramid = ml.pyramid_maker.construct_pyramid(image, ml.n_pyramid_levels)
+
+    def match_level(input_level, target_mean, target_std):
+        level = input_level.clone()
+        level -= torch.mean(level)
+        input_std = torch.sqrt(torch.mean(level * level))
+        input_std = torch.clamp(input_std, min=1e-6)
+        level /= input_std
+        level *= target_std
+        level += target_mean
+        return level
+
+    nbands = len(noise_pyramid[0]["b"])
+    noise_pyramid[0]["h"] = match_level(
+        noise_pyramid[0]["h"], target_means[0], target_stdevs[0]
+    )
+    for l in range(len(noise_pyramid) - 1):
+        for b in range(nbands):
+            noise_pyramid[l]["b"][b] = match_level(
+                noise_pyramid[l]["b"][b],
+                target_means[1 + l * nbands + b],
+                target_stdevs[1 + l * nbands + b],
+            )
+    noise_pyramid[-1]["l"] = input_pyramid[-1]["l"]
+
+    metamer = ml.pyramid_maker.reconstruct_from_pyramid(noise_pyramid)
+    metamer = ycrcb_2_rgb(metamer)
+    # Crop to remove any padding
+    return metamer[: image_size[0], : image_size[1], : image_size[2], : image_size[3]]
 
 
 # preprocessing
@@ -218,9 +269,7 @@ def ideal_observer_2d(t_1, t_2, d_1, d_2, k_1, k_2, probs, device=torch.device("
     x_1, y_1 = _compute_1d_estimate(t_1, d_1, k_1, p_shared_1)
     x_2, y_2 = _compute_1d_estimate(t_2, d_2, k_2, p_shared_2)
 
-    outputs = torch.stack(
-        (x_1, y_1, x_2, y_2), dim=1
-    )
+    outputs = torch.stack((x_1, y_1, x_2, y_2), dim=1)
 
     return outputs
 
@@ -274,7 +323,8 @@ _bce_loss = nn.BCEWithLogitsLoss()
 def my_loss_rnn_binary(target, outputs):
     targets = target.view(-1, 1, 1).expand_as(outputs)
     return _bce_loss(outputs, targets)
-    
+
+
 def make_gabors(
     size: int,
     sigma: float,

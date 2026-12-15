@@ -6,6 +6,7 @@ from torchvision.transforms import functional as tF
 from tqdm import tqdm
 
 from lib import (
+    gen_metamer,
     get_batch_rgb,
     my_loss_rnn_2d,
 )
@@ -102,6 +103,8 @@ mymodel.to(device)
 optimizer = torch.optim.Adam(mymodel.parameters(), lr=0.001)
 epochs = 3000
 N = 20  # batch size
+save_path = "2d_conv_metamers_tau_0_1.pth"
+checkpoint_every = 250
 
 eps1 = 0.8
 eps2 = (1.0 - eps1**2) ** 0.5
@@ -152,20 +155,24 @@ for b in (tbar := tqdm(range(epochs))):
         torch.rand(N, device=device) < p, angles, distractor_angles
     )
 
-    ground_truth = make_stimuli(angles / 2, colors)
-    distractors = make_stimuli(distractor_angles / 2, distractor_colors)
+    # Stimulus generation + frozen feature extraction need no gradients
+    with torch.no_grad():
+        ground_truth = make_stimuli(angles / 2, colors)
+        distractors = make_stimuli(distractor_angles / 2, distractor_colors)
 
-    pre_saccadic = metamer_generator.gen_metamer(distractors, [0.25, 0.75])
-    post_saccadic = metamer_generator.gen_metamer(ground_truth, [0.75, 0.75])
+        pre_saccadic = gen_metamer(metamer_generator, distractors, [0.25, 0.75])
+        post_saccadic = gen_metamer(metamer_generator, ground_truth, [0.75, 0.75])
 
-    # Normalize
-    batch_targets_preprocessed = tF.normalize(ground_truth, mean=mean, std=std)
-    batch_targets = feature_extractor(batch_targets_preprocessed)
+        # Normalize
+        batch_targets_preprocessed = tF.normalize(ground_truth, mean=mean, std=std)
+        batch_targets = feature_extractor(batch_targets_preprocessed)
 
-    batch_features_1 = feature_extractor(tF.normalize(pre_saccadic, mean=mean, std=std))
-    batch_features_2 = feature_extractor(
-        tF.normalize(post_saccadic, mean=mean, std=std)
-    )
+        batch_features_1 = feature_extractor(
+            tF.normalize(pre_saccadic, mean=mean, std=std)
+        )
+        batch_features_2 = feature_extractor(
+            tF.normalize(post_saccadic, mean=mean, std=std)
+        )
 
     # Encode sequence
     encoded_stim_1 = mymodel.encode_stimulus(batch_features_1)
@@ -236,6 +243,10 @@ for b in (tbar := tqdm(range(epochs))):
             f"Batch {b} | Tot: {loss.item():.2f} | Dec: {decision_loss.item():.2f} | Rec: {recon_loss.item():.4f}"
         )
 
+    # periodic checkpoint (overwritten each time) in case the run dies
+    if b > 0 and b % checkpoint_every == 0:
+        torch.save(mymodel.state_dict(), save_path)
+
 
 # save model
-torch.save(mymodel.state_dict(), "2d_conv_metamers_tau_0_1.pth")
+torch.save(mymodel.state_dict(), save_path)
