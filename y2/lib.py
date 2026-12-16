@@ -15,11 +15,20 @@ from torch.special import i0, i1
 
 
 def gen_metamer(metamer_loss, image, gaze):
-    """Fresh-noise version of odak's MetamerMSELoss.gen_metamer.
-    Only real fix is that RNG is now seeded correctly.
+    """Fixed version of odak's MetamerMSELoss.gen_metamer.
+
+    Two changes from odak:
+    1. No torch.manual_seed(0) call, so each call draws fresh noise and the
+       global RNG is left alone.
+    2. YCrCb channels are zero-centred before the pyramid and shifted back
+       afterwards. odak's cropped 5x5 highpass filter (h0) is not zero-sum, so
+       the pyramid has a ~1.34% gain on uniform regions. With Cr/Cb encoded
+       around 0.5, that gain became a constant magenta cast (Lab a=+2.5,
+       b=-2.0 on a grey image) that rotated stimulus hue by up to ~+-12 deg.
+       Centring removes the offset; the small gain remains but is hue-neutral.
     """
     ml = metamer_loss.metameric_loss
-    image = rgb_2_ycrcb(image)
+    image = rgb_2_ycrcb(image) - 0.5  # zero-centre all channels (see docstring)
     image_size = image.size()
     image = pad_image_for_pyramid(image, ml.n_pyramid_levels)
 
@@ -55,7 +64,7 @@ def gen_metamer(metamer_loss, image, gaze):
     noise_pyramid[-1]["l"] = input_pyramid[-1]["l"]
 
     metamer = ml.pyramid_maker.reconstruct_from_pyramid(noise_pyramid)
-    metamer = ycrcb_2_rgb(metamer)
+    metamer = ycrcb_2_rgb(metamer + 0.5)
     # Crop to remove any padding
     return metamer[: image_size[0], : image_size[1], : image_size[2], : image_size[3]]
 

@@ -101,9 +101,9 @@ mymodel.to(device)
 
 # Training parameters
 optimizer = torch.optim.Adam(mymodel.parameters(), lr=0.001)
-epochs = 3000
+epochs = 7500
 N = 20  # batch size
-save_path = "2d_conv_metamers_tau_0_1.pth"
+save_path = "2d_conv_metamers_tau_0_1_fix.pth"
 checkpoint_every = 250
 
 eps1 = 0.8

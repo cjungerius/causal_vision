@@ -8,7 +8,7 @@ from torch.nn import functional as F
 from torchvision.transforms import functional as tF
 from odak.learn.perception import MetamerMSELoss
 
-from lib import get_batch_rgb
+from lib import gen_metamer, get_batch_rgb
 from models import myConvRNN, get_feature_extractor
 
 
@@ -42,7 +42,7 @@ def make_stimuli(angles, colors, device):
     gabor_lambda = 0.25
     canvas_size = 224
     background_value = 0.5
-    offset_y, offset_x = 63, 63
+    offset_y, offset_x = 56, 56  # centred; matches metamer_rnn.py
 
     raw_gabor, envelope = make_gabors(
         gabor_size, gabor_sigma, angles, gabor_lambda, 0.0, 1.0, device
@@ -75,6 +75,7 @@ def angle_diff(a, b):
 
 def main():
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    torch.manual_seed(0)  # one seed for reproducibility; metamer noise varies per batch
 
     metamer_generator = MetamerMSELoss(
         alpha=0.5,
@@ -90,10 +91,10 @@ def main():
 
     mymodel = myConvRNN(task="both", rnn_hidden_size=512, output_size=4, tau=0.1)
     try:
-        mymodel.load_state_dict(torch.load("2d_conv_metamers_tau_0_1.pth", map_location=device))
-        print("Successfully loaded '2d_conv_metamers.pth'.")
+        mymodel.load_state_dict(torch.load("2d_conv_metamers_tau_0_1_fix.pth", map_location=device))
+        print("Successfully loaded checkpoint.")
     except FileNotFoundError:
-        print("Warning: '2d_conv_metamers.pth' not found, using untrained weights.")
+        print("Warning: checkpoint not found, using untrained weights.")
 
     mymodel.to(device)
     mymodel.eval()
@@ -101,7 +102,7 @@ def main():
     # ---------------------------------------------------------
     # PARAMETERS
     # ---------------------------------------------------------
-    batch_size = 16  # Kept smaller to avoid OOM with Odak metamers
+    batch_size = 64  # same as test_gabors.py
 
     C = 0.0
 
@@ -125,14 +126,15 @@ def main():
     # BUILD DETERMINISTIC GRID
     # ---------------------------------------------------------
     print("Generating deterministic test grid...")
-    n_c = 25
-    n_s = 25
+    n_c = 37  # same grid as test_gabors.py
+    n_s = 37
 
     # Latent space spans [-pi, pi] for both color and shape
     delta_c_vals = torch.linspace(-torch.pi, torch.pi, n_c)
     delta_s_vals = torch.linspace(-torch.pi, torch.pi, n_s)
 
-    n_targets = 8
+    # 36 anchors so per-target biases average out (as in test_gabors.py)
+    n_targets = 36
     abs_targets_c = torch.linspace(0, 2 * np.pi, n_targets + 1)[:-1]
     abs_targets_s = torch.linspace(0, 2 * np.pi, n_targets + 1)[:-1]
 
@@ -174,8 +176,8 @@ def main():
             ground_truth = make_stimuli(batch_ts / 2.0, batch_tc, device)
             distractors = make_stimuli(batch_ds / 2.0, batch_dc, device)
 
-            pre_saccadic = metamer_generator.gen_metamer(distractors, [0.25, 0.75])
-            post_saccadic = metamer_generator.gen_metamer(ground_truth, [0.75, 0.75])
+            pre_saccadic = gen_metamer(metamer_generator, distractors, [0.25, 0.75])
+            post_saccadic = gen_metamer(metamer_generator, ground_truth, [0.75, 0.75])
 
             batch_features_1 = feature_extractor(
                 tF.normalize(pre_saccadic, mean=mean, std=std)
@@ -254,7 +256,7 @@ def main():
     # ---------------------------------------------------------
     # EXPORT RESULTS
     # ---------------------------------------------------------
-    json_path = "evaluation_results_metamers_tau_0_1.json"
+    json_path = "evaluation_results_metamers_tau_0_1_fix.json"
     with open(json_path, "w") as f:
         json.dump(export_data, f)
     print(f"Exported raw results to '{json_path}'.")
@@ -333,7 +335,7 @@ def main():
     fig.colorbar(im2, ax=axes[2], fraction=0.046, pad=0.04, label="Report Bias (deg)")
 
     plt.tight_layout()
-    imfilename = "evaluation_plots_metamers_tau_0_1.png"
+    imfilename = "evaluation_plots_metamers_tau_0_1_fix.png"
     plt.savefig(imfilename, dpi=300)
     print(f"Plots saved as {imfilename}.")
 
