@@ -138,13 +138,15 @@ def main():
     abs_targets_c = torch.linspace(0, 2 * np.pi, n_targets + 1)[:-1]
     abs_targets_s = torch.linspace(0, 2 * np.pi, n_targets + 1)[:-1]
 
+    pair_rng = torch.Generator().manual_seed(1)
+
     all_target_c, all_dist_c = [], []
     all_target_s, all_dist_s = [], []
 
-    # Here "Target" is Post-Saccadic (the ground truth), "Distractor" is Pre-Saccadic
     for dc in delta_c_vals:
         for ds in delta_s_vals:
-            for tc, ts in zip(abs_targets_c, abs_targets_s):
+            perm = torch.randperm(n_targets, generator=pair_rng)
+            for tc, ts in zip(abs_targets_c, abs_targets_s[perm]):
                 all_target_c.append(tc.item())
                 all_dist_c.append((tc.item() + dc.item()) % (2 * np.pi))
                 all_target_s.append(ts.item())
