@@ -1,4 +1,6 @@
+import argparse
 import json
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -46,20 +48,39 @@ def angle_diff(a, b):
     return (a - b + torch.pi) % (2 * torch.pi) - torch.pi
 
 
-def main():
+def main(checkpoint):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     feature_extractor = get_feature_extractor(device)
     feature_extractor.eval()
 
-    mymodel = myConvRNN(task="both", rnn_hidden_size=512, output_size=4)
-
-    checkpoint = "2d_conv_rnn_both_gabors_q5_target2.pth"
+    # All outputs are named after the checkpoint, e.g. evaluation_results_<stem>.json
+    out_stem = Path(checkpoint).stem
     try:
-        mymodel.load_state_dict(torch.load(checkpoint, map_location=device))
-        print(f"Successfully loaded '{checkpoint}'.")
+        state_dict = torch.load(checkpoint, map_location=device)
     except FileNotFoundError:
+        state_dict = None
+        out_stem = "untrained"
         print(f"Warning: '{checkpoint}' not found, running with untrained weights.")
+
+    # Infer which heads the model was trained with (see TASK in main_gabors.py)
+    if state_dict is None:
+        task = "both"
+    else:
+        has_dec = any(k.startswith("decision_head.") for k in state_dict)
+        has_rec = any(k.startswith("decoder.") for k in state_dict)
+        task = "both" if has_dec and has_rec else "decision" if has_dec else "reconstruction"
+    if task == "reconstruction":
+        raise ValueError(
+            f"'{checkpoint}' has no decision head (trained with TASK='reconstruction'); "
+            "this script evaluates decisions. Decode the reconstructions with "
+            "gabor_decode_posterior.py instead."
+        )
+
+    mymodel = myConvRNN(task=task, rnn_hidden_size=512, output_size=4)
+    if state_dict is not None:
+        mymodel.load_state_dict(state_dict)
+        print(f"Successfully loaded '{checkpoint}' (task='{task}').")
 
     mymodel.to(device)
     mymodel.eval()
@@ -220,7 +241,10 @@ def main():
                 outputs.append(out)
 
             # -- Extact Model ORIENTATION --
-            decisions = torch.stack([o[0] for o in outputs], dim=1)
+            # task="both" returns (decision, reconstruction); task="decision" returns decision only
+            decisions = torch.stack(
+                [o[0] if task == "both" else o for o in outputs], dim=1
+            )
             mean_decisions = decisions.mean(dim=1)
             # Indices 2 and 3 correspond to the orientation cos/sin outputs
             model_ori_angles = torch.atan2(mean_decisions[:, 3], mean_decisions[:, 2])
@@ -302,7 +326,7 @@ def main():
     # ---------------------------------------------------------
     # EXPORT RESULTS
     # ---------------------------------------------------------
-    json_path = "evaluation_results_gabors_ori_q5_target2.json"
+    json_path = f"evaluation_results_{out_stem}.json"
     print(f"Exporting raw results to '{json_path}'...")
     with open(json_path, "w") as f:
         json.dump(export_data, f)
@@ -442,7 +466,7 @@ def main():
     )
 
     fig.tight_layout()
-    plot_path = "evaluation_plots_gabors_ori_q5_target2.png"
+    plot_path = f"evaluation_plots_{out_stem}.png"
     fig.savefig(plot_path, dpi=300)
     print(f"Plots saved as '{plot_path}'.")
 
@@ -548,11 +572,21 @@ def main():
         )
 
     fig_R.tight_layout()
-    plot_path_R = "evaluation_plots_gabors_R_q5_target2.png"
+    plot_path_R = f"evaluation_plots_R_{out_stem}.png"
     fig_R.savefig(plot_path_R, dpi=300)
     print(f"Uncertainty plots saved as '{plot_path_R}'.")
-    plt.show()
+    plt.close("all")
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(
+        description="Evaluate a trained main_gabors.py model against the ideal observer."
+    )
+    parser.add_argument(
+        "checkpoint",
+        nargs="?",
+        default="2d_conv_rnn_decision_gabors_nonoise.pth",
+        help="Path to the .pth state dict (default: %(default)s). Output files "
+        "are named after its stem.",
+    )
+    main(parser.parse_args().checkpoint)
