@@ -126,12 +126,16 @@ def main():
     abs_targets_c = torch.linspace(0, 2 * np.pi, n_targets + 1)[:-1]
     abs_targets_o = torch.linspace(0, 2 * np.pi, n_targets + 1)[:-1]
 
+    # Decouple colour and orientation targets
+    pair_rng = torch.Generator().manual_seed(1)
+
     all_target_c, all_dist_c = [], []
     all_target_o, all_dist_o = [], []
 
     for dc in delta_c_vals:
         for d_o in delta_o_vals:
-            for tc, t_o in zip(abs_targets_c, abs_targets_o):
+            perm = torch.randperm(n_targets, generator=pair_rng)
+            for tc, t_o in zip(abs_targets_c, abs_targets_o[perm]):
                 all_target_c.append(tc.item())
                 all_dist_c.append((tc.item() + dc.item()) % (2 * np.pi))
                 all_target_o.append(t_o.item())

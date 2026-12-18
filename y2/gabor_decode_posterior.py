@@ -106,8 +106,15 @@ def run_network(model, fe, basis, args, device):
     anchors = torch.linspace(0, 2 * math.pi, args.n_targets + 1)[:-1]
     # Order (delta_c, delta_o, anchor) matches test_gabors.py
     dc_g, do_g, a_g = torch.meshgrid(delta_c, delta_o, anchors, indexing="ij")
+    #
+    # Decouple target colour and orientation
+    g = torch.Generator().manual_seed(1)
+    perms = torch.stack(
+        [torch.randperm(args.n_targets, generator=g) for _ in range(args.n_c * args.n_o)]
+    ).view(args.n_c, args.n_o, args.n_targets)
+
     tc = a_g.reshape(-1)
-    to = a_g.reshape(-1).clone()
+    to = anchors[perms].reshape(-1)
     dc = (tc + dc_g.reshape(-1)) % (2 * math.pi)
     do = (to + do_g.reshape(-1)) % (2 * math.pi)
 
